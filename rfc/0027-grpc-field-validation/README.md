@@ -4,6 +4,7 @@ authors:
 state: review
 links:
   - https://github.com/ai-openshell/openshell/issues/6097
+  - https://github.com/ai-openshell/openshell/pull/6098
 ---
 
 # RFC 0027 - gRPC and Stored Policy Field Validation
