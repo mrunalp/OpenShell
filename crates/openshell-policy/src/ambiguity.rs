@@ -85,28 +85,32 @@ pub fn find_endpoint_ambiguities(policy: &SandboxPolicy) -> Vec<EndpointAmbiguit
             let left = &endpoints[left_index];
             let right = &endpoints[right_index];
             let overlapping_ports = overlapping_ports(left.endpoint, right.endpoint);
-            if overlapping_ports.is_empty()
-                || !host_patterns_overlap(&left.endpoint.host, &right.endpoint.host)
-            {
+            if overlapping_ports.is_empty() {
                 continue;
             }
 
-            let mut conflicts = connection_conflicts(left.endpoint, right.endpoint);
-            if endpoint_contributes_request_pipeline_metadata(left.endpoint)
-                && endpoint_contributes_request_pipeline_metadata(right.endpoint)
-                && path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
-                && path_selector_specificity(&left.endpoint.path)
-                    == path_selector_specificity(&right.endpoint.path)
-            {
-                conflicts.extend(request_pipeline_conflicts(left.endpoint, right.endpoint));
+            let mut conflicts = Vec::new();
+            if host_patterns_overlap(&left.endpoint.host, &right.endpoint.host) {
+                conflicts.extend(connection_conflicts(left.endpoint, right.endpoint));
+                if endpoint_contributes_request_pipeline_metadata(left.endpoint)
+                    && endpoint_contributes_request_pipeline_metadata(right.endpoint)
+                    && path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
+                    && path_selector_specificity(&left.endpoint.path)
+                        == path_selector_specificity(&right.endpoint.path)
+                {
+                    conflicts.extend(request_pipeline_conflicts(left.endpoint, right.endpoint));
+                }
             }
             // Credential placement is selected per request from every
             // matching binding of a provider, regardless of path
-            // specificity, so overlapping bindings must agree.
+            // specificity, so overlapping bindings must agree. Overlap uses
+            // the supervisor's credential binding matchers, not the
+            // request-pipeline selectors above.
             if let (Some(left_binding), Some(right_binding)) = (
                 left.endpoint.credential_binding.as_ref(),
                 right.endpoint.credential_binding.as_ref(),
             ) && left_binding.provider == right_binding.provider
+                && credential_host_patterns_overlap(&left.endpoint.host, &right.endpoint.host)
                 && credential_path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
             {
                 push_conflict(
@@ -446,21 +450,99 @@ fn path_patterns_overlap(left: &str, right: &str) -> bool {
     runtime_path_patterns_overlap(left, right)
 }
 
-/// Overlap as static credential binding paths match at runtime, where a
-/// trailing `/**` also selects the named path itself (`/v1/**` matches `/v1`).
-fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
-    let variants = |pattern: &str| {
-        let subtree_root = pattern
-            .strip_suffix("/**")
-            .filter(|prefix| !prefix.is_empty());
-        std::iter::once(pattern.to_string())
-            .chain(subtree_root.map(str::to_string))
-            .collect::<Vec<_>>()
+/// Whether two credential binding hosts can match one request host, using the
+/// semantics of `openshell_core::host_pattern::HostPattern`: each DNS label is
+/// a case-insensitive glob (`*`, `?`, `[...]`) that never crosses a `.`, and a
+/// label that is exactly `**` matches one or more labels.
+fn credential_host_patterns_overlap(left: &str, right: &str) -> bool {
+    enum Label {
+        Recursive,
+        Glob(Vec<GlobToken>),
+    }
+    let labels = |pattern: &str| {
+        pattern
+            .to_ascii_lowercase()
+            .split('.')
+            .map(|label| {
+                if label == "**" {
+                    Some(Label::Recursive)
+                } else {
+                    tokenize_runtime_path_glob(label).map(Label::Glob)
+                }
+            })
+            .collect::<Option<Vec<_>>>()
     };
-    variants(left).iter().any(|left| {
-        variants(right)
+    if left.is_empty() || right.is_empty() {
+        return true;
+    }
+    let (Some(left), Some(right)) = (labels(left), labels(right)) else {
+        // Invalid host patterns are rejected elsewhere; stay conservative.
+        return true;
+    };
+
+    // Product search over label positions. A recursive label consumes the
+    // other side's label and may either stay active or finish, so it always
+    // consumes at least one label.
+    let mut queue = VecDeque::from([(0_usize, 0_usize)]);
+    let mut seen = HashSet::new();
+    while let Some((i, j)) = queue.pop_front() {
+        if !seen.insert((i, j)) {
+            continue;
+        }
+        if i == left.len() && j == right.len() {
+            return true;
+        }
+        let (Some(l), Some(r)) = (left.get(i), right.get(j)) else {
+            continue;
+        };
+        let shares_label = match (l, r) {
+            (Label::Glob(l), Label::Glob(r)) => token_languages_overlap(l, r, '.'),
+            _ => true,
+        };
+        if !shares_label {
+            continue;
+        }
+        queue.push_back((i + 1, j + 1));
+        if matches!(l, Label::Recursive) {
+            queue.push_back((i, j + 1));
+        }
+        if matches!(r, Label::Recursive) {
+            queue.push_back((i + 1, j));
+        }
+    }
+    false
+}
+
+/// Whether two credential binding paths can match one request path, using the
+/// semantics of `openshell_core::endpoint_path::EndpointPathPattern`: an empty
+/// path, `**`, or `/**` matches everything; `<prefix>/**` matches the literal
+/// prefix and its descendants; other paths are globs that also match their own
+/// source text.
+fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
+    let literal = |text: &str| text.chars().map(GlobToken::Literal).collect::<Vec<_>>();
+    let languages = |pattern: &str| -> Option<Vec<Vec<GlobToken>>> {
+        if pattern.is_empty() || pattern == "**" || pattern == "/**" {
+            return None;
+        }
+        if let Some(prefix) = pattern.strip_suffix("/**") {
+            let mut descendants = literal(prefix);
+            descendants.push(GlobToken::Literal('/'));
+            descendants.push(GlobToken::Star {
+                crosses_delimiter: true,
+            });
+            return Some(vec![literal(prefix), descendants]);
+        }
+        let mut languages = vec![literal(pattern)];
+        languages.extend(tokenize_runtime_path_glob(pattern));
+        Some(languages)
+    };
+    let (Some(left), Some(right)) = (languages(left), languages(right)) else {
+        return true;
+    };
+    left.iter().any(|left| {
+        right
             .iter()
-            .any(|right| path_patterns_overlap(left, right))
+            .any(|right| token_languages_overlap(left, right, '/'))
     })
 }
 
@@ -1045,6 +1127,23 @@ mod tests {
                 bound("api.example.com", "/v1", None),
                 bound("api.example.com", "/v1/**", Some("x-api-key")),
             ),
+            // Host labels are globs, so `?` matches one character.
+            (
+                bound("api?.example.com", "", None),
+                bound("api1.example.com", "", Some("x-api-key")),
+            ),
+            (
+                bound("api[0-9].example.com", "", None),
+                bound("api7.example.com", "", Some("x-api-key")),
+            ),
+            (
+                bound("**.example.com", "", None),
+                bound("a.b.example.com", "", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/v*", None),
+                bound("api.example.com", "/v1/users", Some("x-api-key")),
+            ),
         ] {
             let ambiguities = find_endpoint_ambiguities(&policy_with(left, right));
             assert_eq!(ambiguities.len(), 1);
@@ -1073,8 +1172,104 @@ mod tests {
                 bound("api.example.com", "/v1", None),
                 bound("api.example.com", "/v10/**", Some("x-api-key")),
             ),
+            // A subtree prefix is literal at runtime: `/v*/**` matches only
+            // `/v*` and its descendants.
+            (
+                bound("api.example.com", "/v*/**", None),
+                bound("api.example.com", "/v1", Some("x-api-key")),
+            ),
+            (
+                bound("**.example.com", "", None),
+                bound("example.com", "", Some("x-api-key")),
+            ),
+            (
+                bound("api?.example.com", "", None),
+                bound("api12.example.com", "", Some("x-api-key")),
+            ),
         ] {
             assert!(find_endpoint_ambiguities(&policy_with(left, right)).is_empty());
+        }
+    }
+
+    #[test]
+    fn credential_overlap_never_misses_a_runtime_match() {
+        use openshell_core::endpoint_path::EndpointPathPattern;
+        use openshell_core::host_pattern::HostPattern;
+
+        let hosts = [
+            "api.example.com",
+            "api?.example.com",
+            "api[0-9].example.com",
+            "*.example.com",
+            "**.example.com",
+            "api*.example.com",
+            "a.**.com",
+            "API1.Example.com",
+        ];
+        let host_samples = [
+            "api.example.com",
+            "api1.example.com",
+            "api12.example.com",
+            "a.b.example.com",
+            "example.com",
+            "a.x.y.com",
+        ];
+        for left in hosts {
+            for right in hosts {
+                let (l, r) = (
+                    HostPattern::new(left).unwrap(),
+                    HostPattern::new(right).unwrap(),
+                );
+                if host_samples
+                    .iter()
+                    .any(|host| l.matches(host) && r.matches(host))
+                {
+                    assert!(
+                        credential_host_patterns_overlap(left, right),
+                        "{left} / {right}"
+                    );
+                }
+            }
+        }
+
+        let paths = [
+            "",
+            "/**",
+            "/v1",
+            "/v1/**",
+            "/v*",
+            "/v*/**",
+            "/v?",
+            "/v[0-9]/users",
+            "/v1/*",
+            "/**/admin",
+        ];
+        let path_samples = [
+            "/v1",
+            "/v1/users",
+            "/v*",
+            "/v*/x",
+            "/v2",
+            "/v10",
+            "/v1/admin",
+            "/x/admin",
+        ];
+        for left in paths {
+            for right in paths {
+                let (l, r) = (
+                    EndpointPathPattern::new(left),
+                    EndpointPathPattern::new(right),
+                );
+                if path_samples
+                    .iter()
+                    .any(|path| l.matches(path) && r.matches(path))
+                {
+                    assert!(
+                        credential_path_patterns_overlap(left, right),
+                        "{left} / {right}"
+                    );
+                }
+            }
         }
     }
 

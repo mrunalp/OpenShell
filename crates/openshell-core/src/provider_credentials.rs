@@ -2165,6 +2165,61 @@ mod tests {
     }
 
     #[test]
+    fn expired_credential_in_a_correct_header_form_is_not_a_placement_mismatch() {
+        use base64::Engine as _;
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let mut bound = binding("unused.example.com", 443, "/**");
+        bound.endpoints = vec![
+            endpoint(
+                "bearer.example.com",
+                "/**",
+                Some(("bearer", "Authorization")),
+            ),
+            endpoint("raw.example.com", "/**", Some(("header", "x-api-key"))),
+            endpoint("basic.example.com", "/**", Some(("basic", ""))),
+        ];
+        let state = ProviderCredentialState::from_bound_environment(
+            7,
+            HashMap::from([("API_KEY".into(), "synthetic".into())]),
+            HashMap::from([("API_KEY".into(), now_ms - 1)]),
+            HashMap::new(),
+            HashMap::from([("API_KEY".into(), bound)]),
+            vec![],
+        )
+        .unwrap();
+        let reference = state.snapshot().child_env["API_KEY"].clone();
+        let basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("user:{reference}"))
+        );
+        for (host, header, value) in [
+            (
+                "bearer.example.com",
+                "Authorization",
+                format!("Bearer {reference}"),
+            ),
+            ("raw.example.com", "x-api-key", reference),
+            ("basic.example.com", "Authorization", basic),
+        ] {
+            let error = state
+                .resolver_for_endpoint(host, 443, "/")
+                .unwrap()
+                .rewrite_header_value_for_name(header, &value)
+                .expect_err("expired credential must not resolve");
+            assert!(
+                !error.is_placement_mismatch() && !error.is_endpoint_mismatch(),
+                "{host}: expired credential must be reported as unavailable: {error:?}"
+            );
+        }
+    }
+
+    #[test]
     fn endpoint_placement_replacement_rebinds_without_a_second_value() {
         let state = multi_endpoint_state(
             vec![

@@ -933,11 +933,11 @@ impl SecretResolver {
         &self,
         value: &str,
     ) -> Result<Option<String>, UnresolvedPlaceholderError> {
+        // Each form classifies its own failures, so an unavailable credential
+        // in a correctly formed header is not reported as a placement mismatch.
+        let raw = self.with_header_form(HeaderValueForm::Raw);
         // Direct placeholder match: `x-api-key: openshell:resolve:env:KEY`
-        if let Some(secret) = self
-            .with_header_form(HeaderValueForm::Raw)
-            .resolve_placeholder(value.trim())
-        {
+        if let Some(secret) = raw.resolve_placeholder(value.trim()) {
             return Ok(Some(secret.to_string()));
         }
 
@@ -956,7 +956,7 @@ impl SecretResolver {
         // Prefixed placeholder: `Bearer openshell:resolve:env:KEY`
         let Some(split_at) = trimmed.find(char::is_whitespace) else {
             if contains_reserved_credential_marker(trimmed) {
-                return Err(self.unresolved_for("header", trimmed));
+                return Err(raw.unresolved_for("header", trimmed));
             }
             return Ok(None);
         };
@@ -967,12 +967,13 @@ impl SecretResolver {
         } else {
             HeaderValueForm::OtherScheme
         };
-        if let Some(secret) = self.with_header_form(form).resolve_placeholder(candidate) {
+        let prefixed = self.with_header_form(form);
+        if let Some(secret) = prefixed.resolve_placeholder(candidate) {
             return Ok(Some(format!("{prefix} {secret}")));
         }
 
         if contains_reserved_credential_marker(candidate) {
-            return Err(self.unresolved_for("header", candidate));
+            return Err(prefixed.unresolved_for("header", candidate));
         }
 
         Ok(None)
