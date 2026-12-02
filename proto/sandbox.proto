@@ -134,6 +134,24 @@ message NetworkCredentialBinding {
   // Name of the provider attached to this sandbox whose static credentials
   // may be resolved for requests admitted by this endpoint.
   string provider = 1;
+  // Request location at which this endpoint accepts the provider's static
+  // credentials. Absent keeps each credential's provider profile placement.
+  // When set, it replaces that placement for requests admitted by this
+  // endpoint only; other bindings of the same provider are unaffected.
+  NetworkCredentialPlacement placement = 2;
+}
+
+// Request location a credential binding authorizes for static credentials.
+// Fields match provider profile credential placement metadata.
+message NetworkCredentialPlacement {
+  // One of "basic", "bearer", "header", "query", "path", or "path_subtree".
+  string auth_style = 1;
+  // Header name for "bearer" and "header".
+  string header_name = 2;
+  // Query parameter name for "query".
+  string query_param = 3;
+  // Path with exactly one "{credential}" slot for "path" and "path_subtree".
+  string path_template = 4;
 }
 
 // TLS handling for a network endpoint.

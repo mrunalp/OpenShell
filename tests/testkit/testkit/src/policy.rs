@@ -182,6 +182,7 @@ impl Endpoint for proto::NetworkEndpoint {
     fn credential_binding(&mut self, provider: &str) -> &mut Self {
         self.credential_binding = Some(proto::NetworkCredentialBinding {
             provider: provider.to_string(),
+            placement: None,
         });
         self
     }

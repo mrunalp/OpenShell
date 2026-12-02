@@ -1382,6 +1382,7 @@ pub(super) async fn resolve_provider_environment_from_records_with_policy_bindin
                             host: endpoint.host.clone(),
                             port,
                             path: endpoint.path.clone(),
+                            placement: None,
                         })
                 })
                 .collect::<Vec<_>>()
@@ -1832,7 +1833,15 @@ fn derive_workload_credential_handle(
                 "" | "**" | "/**" => "/**".to_string(),
                 path => path.to_string(),
             };
-            (host, endpoint.port, path)
+            let placement = endpoint.placement.as_ref().map(|placement| {
+                [
+                    placement.auth_style.trim().to_ascii_lowercase(),
+                    placement.header_name.trim().to_ascii_lowercase(),
+                    placement.query_param.clone(),
+                    placement.path_template.clone(),
+                ]
+            });
+            (host, endpoint.port, path, placement)
         })
         .collect::<Vec<_>>();
     endpoints.sort();
@@ -1844,10 +1853,26 @@ fn derive_workload_credential_handle(
     hash_handle_component(&mut hasher, provider_id.as_bytes());
     hash_handle_component(&mut hasher, credential_key.as_bytes());
     hash_handle_component(&mut hasher, authorization_epoch.as_bytes());
-    for (host, port, path) in endpoints {
+    for (host, port, path, _) in &endpoints {
         hash_handle_component(&mut hasher, host.as_bytes());
         hash_handle_component(&mut hasher, &port.to_le_bytes());
         hash_handle_component(&mut hasher, path.as_bytes());
+    }
+    // Bindings without endpoint placements keep their existing handles. A
+    // placement change revokes the handle like any other endpoint
+    // authorization change. Presence components are one byte, so this
+    // section cannot be read as another endpoint's four-byte port.
+    if endpoints
+        .iter()
+        .any(|(_, _, _, placement)| placement.is_some())
+    {
+        hash_handle_component(&mut hasher, b"openshell-endpoint-placements-v1");
+        for (_, _, _, placement) in &endpoints {
+            hash_handle_component(&mut hasher, &[u8::from(placement.is_some())]);
+            for field in placement.iter().flatten() {
+                hash_handle_component(&mut hasher, field.as_bytes());
+            }
+        }
     }
     hex::encode(hasher.finalize())
 }
@@ -14159,6 +14184,7 @@ pub(super) mod tests {
             host: "api.example.com".into(),
             port: 443,
             path: "/**".into(),
+            placement: None,
         }];
         let baseline = static_credential_binding(
             Some("sandbox"),
@@ -14266,6 +14292,7 @@ pub(super) mod tests {
             host: "api.example.com".to_string(),
             port: 443,
             path: "/v1/**".to_string(),
+            placement: None,
         }];
         let external_binding =
             |sandbox, record: &ProviderEnvironmentRecord, key, endpoints: &[_]| {
@@ -14291,6 +14318,7 @@ pub(super) mod tests {
                 host: host.to_string(),
                 port,
                 path: path.to_string(),
+                placement: None,
             }];
             assert!(
                 initial.workload_credential_handle
@@ -14320,11 +14348,13 @@ pub(super) mod tests {
                 host: "API.EXAMPLE.COM.".to_string(),
                 port: 443,
                 path: "**".to_string(),
+                placement: None,
             },
             StaticCredentialEndpointBinding {
                 host: "files.example.com".to_string(),
                 port: 8443,
                 path: "/v1/**".to_string(),
+                placement: None,
             },
         ];
         let mut reordered = endpoints.clone();
@@ -14384,6 +14414,7 @@ pub(super) mod tests {
                     host: "api.example.com".to_string(),
                     port: 443,
                     path: "/v2/**".to_string(),
+                    placement: None,
                 }],
             ),
         ] {
@@ -14983,6 +15014,7 @@ pub(super) mod tests {
                 host: "storage.googleapis.com".to_string(),
                 port: 443,
                 path: "/**".to_string(),
+                placement: None,
             }],
         )]);
 
@@ -15052,6 +15084,7 @@ pub(super) mod tests {
                 host: "tools.example.com".to_string(),
                 port: 443,
                 path: "/mcp/**".to_string(),
+                placement: None,
             }],
         )]);
         let credentials = crate::credentials::CredentialRuntime::from_config(
@@ -15162,6 +15195,7 @@ pub(super) mod tests {
                 host: "storage.googleapis.com".to_string(),
                 port: 443,
                 path: "/**".to_string(),
+                placement: None,
             }],
         )]);
         let bound = resolve_provider_environment_from_records_with_policy_bindings_and_credentials(

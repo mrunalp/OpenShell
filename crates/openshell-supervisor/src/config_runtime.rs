@@ -2006,6 +2006,7 @@ mod tests {
                         host: "tools.example.com".into(),
                         port: 443,
                         path: "/v1/**".into(),
+                        placement: None,
                     }],
                     credential_identity: "provider-a:EXTERNAL_TOKEN".into(),
                     workload_credential_handle: String::new(),

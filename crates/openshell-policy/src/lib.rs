@@ -71,9 +71,11 @@ use openshell_policy_schema::{
     L7Allow as L7AllowDef, L7DenyRule as L7DenyRuleDef, L7Rule as L7RuleDef,
     LandlockCompatibility as LandlockCompatibilityDef, LandlockPolicy as LandlockDef,
     MCP_VERSION_REMEDIATION, McpConfig as McpConfigDef, NetworkBinary as NetworkBinaryDef,
-    NetworkCredentialBinding as NetworkCredentialBindingDef, NetworkEndpoint as NetworkEndpointDef,
-    NetworkPolicyRule as NetworkPolicyRuleDef, ParameterMatcher as ParamMatcherDef,
-    PolicyDocument as PolicyFile, ProcessPolicy as ProcessDef, QueryMatcher as QueryMatcherDef,
+    NetworkCredentialBinding as NetworkCredentialBindingDef,
+    NetworkCredentialPlacement as NetworkCredentialPlacementDef,
+    NetworkEndpoint as NetworkEndpointDef, NetworkPolicyRule as NetworkPolicyRuleDef,
+    ParameterMatcher as ParamMatcherDef, PolicyDocument as PolicyFile, ProcessPolicy as ProcessDef,
+    QueryMatcher as QueryMatcherDef,
 };
 
 fn json_rpc_config_from_proto(max_body_bytes: u32) -> Option<JsonRpcConfigDef> {
@@ -552,6 +554,14 @@ fn endpoint_def_to_proto(e: NetworkEndpointDef) -> NetworkEndpoint {
         credential_binding: e.credential_binding.map(|binding| {
             openshell_core::proto::NetworkCredentialBinding {
                 provider: binding.provider,
+                placement: binding.placement.map(|placement| {
+                    openshell_core::proto::NetworkCredentialPlacement {
+                        auth_style: placement.auth_style,
+                        header_name: placement.header_name,
+                        query_param: placement.query_param,
+                        path_template: placement.path_template,
+                    }
+                }),
             }
         }),
         json_rpc_max_body_bytes: json_rpc_max_body_bytes(&e.json_rpc, &e.mcp),
@@ -806,6 +816,14 @@ fn endpoint_proto_to_def(e: &NetworkEndpoint) -> Result<NetworkEndpointDef> {
         credential_binding: e.credential_binding.as_ref().map(|binding| {
             NetworkCredentialBindingDef {
                 provider: binding.provider.clone(),
+                placement: binding.placement.as_ref().map(|placement| {
+                    NetworkCredentialPlacementDef {
+                        auth_style: placement.auth_style.clone(),
+                        header_name: placement.header_name.clone(),
+                        query_param: placement.query_param.clone(),
+                        path_template: placement.path_template.clone(),
+                    }
+                }),
             }
         }),
         json_rpc,
@@ -2725,6 +2743,22 @@ pub fn validate_credential_bindings(
             };
             if invalid_port {
                 violations.push(format!("credential-bound endpoint '{}' for provider '{provider}' must define ports in range 1..=65535", endpoint.host));
+            }
+            if let Some(placement) = &binding.placement {
+                if let Err(error) =
+                    openshell_core::provider_credentials::endpoint_credential_placement(placement)
+                {
+                    violations.push(format!(
+                        "credential_binding.placement for endpoint '{}': {error}",
+                        endpoint.host
+                    ));
+                }
+                if !endpoint.credential_signing.is_empty() {
+                    violations.push(format!(
+                        "credential_binding.placement for endpoint '{}' cannot be combined with credential_signing",
+                        endpoint.host
+                    ));
+                }
             }
         }
     }
@@ -6065,6 +6099,108 @@ network_policies:
         assert_eq!(proto1, proto2);
         assert!(yaml_out.contains("credential_binding:"));
         assert!(yaml_out.contains("provider: work-gcp"));
+    }
+
+    #[test]
+    fn round_trip_preserves_credential_binding_placement() {
+        let yaml = r"
+version: 1
+network_policies:
+  shared_api:
+    endpoints:
+      - host: bearer.example.com
+        port: 443
+        protocol: rest
+        access: full
+        credential_binding:
+          provider: shared-api
+          placement:
+            auth_style: bearer
+            header_name: Authorization
+      - host: raw.example.com
+        port: 443
+        protocol: rest
+        access: full
+        credential_binding:
+          provider: shared-api
+          placement:
+            auth_style: header
+            header_name: x-api-key
+";
+
+        let proto1 = parse_sandbox_policy(yaml).expect("parse failed");
+        let endpoints = &proto1.network_policies["shared_api"].endpoints;
+        let placement = endpoints[1]
+            .credential_binding
+            .as_ref()
+            .and_then(|binding| binding.placement.as_ref())
+            .expect("placement");
+        assert_eq!(placement.auth_style, "header");
+        assert_eq!(placement.header_name, "x-api-key");
+        assert!(validate_credential_bindings(&proto1).is_ok());
+
+        let yaml_out = serialize_sandbox_policy(&proto1).expect("serialize failed");
+        let proto2 = parse_sandbox_policy(&yaml_out).expect("re-parse failed");
+        assert_eq!(proto1, proto2);
+        assert!(yaml_out.contains("header_name: x-api-key"));
+    }
+
+    #[test]
+    fn credential_binding_placement_is_validated() {
+        for (placement, signing, expected) in [
+            ("{}", "", "auth_style is required"),
+            ("{auth_style: cookie}", "", "unsupported auth_style"),
+            ("{auth_style: bearer}", "", "header_name must be"),
+            (
+                "{auth_style: header, header_name: 'x api key'}",
+                "",
+                "header_name must be",
+            ),
+            (
+                "{auth_style: query, header_name: x-api-key, query_param: key}",
+                "",
+                "header_name is not used by auth_style query",
+            ),
+            (
+                "{auth_style: query, query_param: 'a&b'}",
+                "",
+                "query_param must be",
+            ),
+            (
+                "{auth_style: path, path_template: /v1/static}",
+                "",
+                "path_template must",
+            ),
+            (
+                "{auth_style: header, header_name: x-api-key}",
+                "credential_signing: sigv4, signing_service: s3, signing_region: us-east-1,",
+                "cannot be combined with credential_signing",
+            ),
+        ] {
+            let yaml = format!(
+                "version: 1\nnetwork_policies:\n  api:\n    endpoints:\n      - {{host: api.example.com, port: 443, protocol: rest, access: full, {signing} credential_binding: {{provider: p, placement: {placement}}}}}\n"
+            );
+            let policy = parse_sandbox_policy(&yaml).expect("parse failed");
+            let violations = validate_credential_bindings(&policy).expect_err(&yaml);
+            assert!(
+                violations
+                    .iter()
+                    .any(|violation| violation.contains(expected)),
+                "{yaml}: {violations:?}"
+            );
+        }
+        for placement in [
+            "{auth_style: basic}",
+            "{auth_style: Bearer, header_name: Authorization}",
+            "{auth_style: query, query_param: api_key}",
+            "{auth_style: path_subtree, path_template: '/bot{credential}'}",
+        ] {
+            let yaml = format!(
+                "version: 1\nnetwork_policies:\n  api:\n    endpoints:\n      - {{host: api.example.com, port: 443, credential_binding: {{provider: p, placement: {placement}}}}}\n"
+            );
+            let policy = parse_sandbox_policy(&yaml).expect("parse failed");
+            assert!(validate_credential_bindings(&policy).is_ok(), "{yaml}");
+        }
     }
 
     #[test]

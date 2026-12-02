@@ -1487,6 +1487,7 @@ pub async fn fetch_provider_environment_with_stable_placeholders(
             sandbox_id: sandbox_id.to_string(),
             supports_static_credential_bindings: true,
             supports_stable_placeholder_environment_keys: true,
+            supports_static_credential_endpoint_placements: true,
         })
         .await
         .map_err(grpc_status_error)?;
@@ -1553,6 +1554,7 @@ mod provider_environment_tests {
                         host: "api.example.com".to_string(),
                         port: 443,
                         path: "/v1/**".to_string(),
+                        placement: None,
                     }],
                     credential_identity: "provider:TOKEN".to_string(),
                     ..Default::default()

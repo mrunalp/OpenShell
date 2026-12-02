@@ -380,6 +380,7 @@ mod tests {
                 host: "storage.googleapis.com".into(),
                 port: 443,
                 path: "/**".into(),
+                placement: None,
             }],
             credential_identity: "test-google:token".into(),
             workload_credential_handle: String::new(),

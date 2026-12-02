@@ -4,7 +4,8 @@
 //! Validation for endpoint selectors whose policy-derived behavior conflicts.
 
 use openshell_core::proto::{
-    NetworkEndpoint, NetworkEnforcementMode, NetworkTlsMode, SandboxPolicy,
+    NetworkCredentialPlacement, NetworkEndpoint, NetworkEnforcementMode, NetworkTlsMode,
+    SandboxPolicy,
 };
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fmt;
@@ -99,6 +100,22 @@ pub fn find_endpoint_ambiguities(policy: &SandboxPolicy) -> Vec<EndpointAmbiguit
             {
                 conflicts.extend(request_pipeline_conflicts(left.endpoint, right.endpoint));
             }
+            // Credential placement is selected per request from every
+            // matching binding of a provider, regardless of path
+            // specificity, so overlapping bindings must agree.
+            if let (Some(left_binding), Some(right_binding)) = (
+                left.endpoint.credential_binding.as_ref(),
+                right.endpoint.credential_binding.as_ref(),
+            ) && left_binding.provider == right_binding.provider
+                && path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
+            {
+                push_conflict(
+                    &mut conflicts,
+                    "credential_binding.placement",
+                    &normalized_credential_placement(left_binding.placement.as_ref()),
+                    &normalized_credential_placement(right_binding.placement.as_ref()),
+                );
+            }
             if conflicts.is_empty() {
                 continue;
             }
@@ -116,6 +133,21 @@ pub fn find_endpoint_ambiguities(policy: &SandboxPolicy) -> Vec<EndpointAmbiguit
         }
     }
     ambiguities
+}
+
+fn normalized_credential_placement(placement: Option<&NetworkCredentialPlacement>) -> String {
+    placement.map_or_else(
+        || "<profile>".to_string(),
+        |placement| {
+            format!(
+                "{{auth_style: {}, header_name: {}, query_param: {}, path_template: {}}}",
+                placement.auth_style.trim().to_ascii_lowercase(),
+                placement.header_name.trim().to_ascii_lowercase(),
+                placement.query_param,
+                placement.path_template,
+            )
+        },
+    )
 }
 
 fn endpoint_selector(endpoint: &NetworkEndpoint) -> String {
@@ -945,10 +977,12 @@ mod tests {
         let mut left = endpoint("api.example.com", 443);
         left.credential_binding = Some(openshell_core::proto::NetworkCredentialBinding {
             provider: "provider-a".to_string(),
+            placement: None,
         });
         let mut right = endpoint("api.example.com", 443);
         right.credential_binding = Some(openshell_core::proto::NetworkCredentialBinding {
             provider: "provider-b".to_string(),
+            placement: None,
         });
 
         let ambiguities = find_endpoint_ambiguities(&policy_with(left, right));
@@ -959,6 +993,62 @@ mod tests {
                 .iter()
                 .any(|field| field.contains("credential_binding.provider"))
         );
+    }
+
+    #[test]
+    fn overlapping_credential_bindings_must_agree_on_placement() {
+        let bound = |host: &str, path: &str, header_name: Option<&str>| {
+            let mut endpoint = endpoint(host, 443);
+            endpoint.path = path.to_string();
+            endpoint.credential_binding = Some(openshell_core::proto::NetworkCredentialBinding {
+                provider: "shared-api".to_string(),
+                placement: header_name.map(|header_name| NetworkCredentialPlacement {
+                    auth_style: "header".to_string(),
+                    header_name: header_name.to_string(),
+                    ..Default::default()
+                }),
+            });
+            endpoint
+        };
+
+        // Different specificity still conflicts: every matching binding
+        // contributes to a request's credential placement.
+        for (left, right) in [
+            (
+                bound("api.example.com", "/**", None),
+                bound("api.example.com", "/admin/**", Some("x-api-key")),
+            ),
+            (
+                bound("*.example.com", "", Some("x-token")),
+                bound("api.example.com", "", Some("x-api-key")),
+            ),
+        ] {
+            let ambiguities = find_endpoint_ambiguities(&policy_with(left, right));
+            assert_eq!(ambiguities.len(), 1);
+            assert!(
+                ambiguities[0]
+                    .conflicts
+                    .iter()
+                    .any(|field| field.contains("credential_binding.placement"))
+            );
+        }
+
+        for (left, right) in [
+            (
+                bound("bearer.example.com", "", None),
+                bound("raw.example.com", "", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/v1/**", Some("X-Api-Key")),
+                bound("api.example.com", "/v1/**", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/v1/**", None),
+                bound("api.example.com", "/v2/**", Some("x-api-key")),
+            ),
+        ] {
+            assert!(find_endpoint_ambiguities(&policy_with(left, right)).is_empty());
+        }
     }
 
     #[test]

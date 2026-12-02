@@ -11349,6 +11349,7 @@ mod tests {
                             host: host.into(),
                             port: 443,
                             path: "/**".into(),
+                            placement: None,
                         }],
                     },
                 )
@@ -11566,6 +11567,7 @@ mod tests {
                         host: "api.github.com".into(),
                         port: 443,
                         path: "/**".into(),
+                        placement: None,
                     }],
                 },
             )]),

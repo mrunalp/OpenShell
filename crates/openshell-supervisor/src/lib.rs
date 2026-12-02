@@ -2241,10 +2241,9 @@ async fn flush_activity_to_gateway(
 
 /// Versioned policy capabilities compiled into this supervisor.
 fn supported_policy_capabilities() -> Vec<String> {
-    openshell_core::extension_protocol::capabilities_if(
-        openshell_core::extension_protocol::POLICY_CEDAR_V1,
-        cfg!(feature = "experimental"),
-    )
+    openshell_core::extension_protocol::supervisor_policy_capabilities(cfg!(
+        feature = "experimental"
+    ))
 }
 
 /// Minimum read-only paths required for a proxy-mode sandbox child process to

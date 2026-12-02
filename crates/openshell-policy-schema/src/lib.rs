@@ -340,6 +340,27 @@ pub struct NetworkEndpoint {
 #[serde(deny_unknown_fields)]
 pub struct NetworkCredentialBinding {
     pub provider: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_non_null_optional_field",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub placement: Option<NetworkCredentialPlacement>,
+}
+
+/// Request location an endpoint's credential binding authorizes. Field names
+/// match provider profile credential placement metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkCredentialPlacement {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth_style: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub query_param: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path_template: String,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -616,6 +637,7 @@ pub fn parse_policy_with_limits(source: &str, limits: ParseLimits) -> Result<Pol
             "network_middlewares.*.config",
             "network_middlewares.*.endpoints",
             "network_policies.*.endpoints.*.credential_binding",
+            "network_policies.*.endpoints.*.credential_binding.placement",
             "network_policies.*.endpoints.*.json_rpc",
             "network_policies.*.endpoints.*.mcp",
             "network_policies.*.endpoints.*.graphql_persisted_queries",
@@ -858,10 +880,16 @@ fn inspect_endpoint(value: &serde_yml::Value, path: &str) -> InspectionResult {
     else {
         return Ok(());
     };
+    let binding = endpoint.get("credential_binding");
     inspect_named(
-        endpoint.get("credential_binding"),
+        binding,
         &join(path, "credential_binding"),
-        &["provider"],
+        &["provider", "placement"],
+    )?;
+    inspect_named(
+        binding.and_then(|binding| binding.get("placement")),
+        &join(&join(path, "credential_binding"), "placement"),
+        &["auth_style", "header_name", "query_param", "path_template"],
     )?;
     inspect_named(
         endpoint.get("json_rpc"),
@@ -1287,6 +1315,7 @@ mod tests {
                 format!("graphql_persisted_queries: {spelling}"),
                 format!("graphql_persisted_queries: {{op: {spelling}}}"),
                 format!("credential_binding: {spelling}"),
+                format!("credential_binding: {{provider: p, placement: {spelling}}}"),
                 format!("json_rpc: {spelling}"),
                 format!("mcp: {spelling}"),
             ] {
@@ -1353,6 +1382,10 @@ mod tests {
             (
                 "version: 1\nnetwork_policies: { api: { endpoints: [{ host: example.com, port: 443, credential_binding: { provider: p, future: true } }] } }\n",
                 "network_policies.api.endpoints[0].credential_binding.future",
+            ),
+            (
+                "version: 1\nnetwork_policies: { api: { endpoints: [{ host: example.com, port: 443, credential_binding: { provider: p, placement: { auth_style: header, future: true } } }] } }\n",
+                "network_policies.api.endpoints[0].credential_binding.placement.future",
             ),
             (
                 "version: 1\nnetwork_policies: { api: { endpoints: [{ host: example.com, port: 443, json_rpc: { future: true } }] } }\n",

@@ -489,6 +489,11 @@ The policy needs to go somewhere. Determine which mode applies:
      declares `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` and covers the
      signed endpoint. For an endpointless AWS profile, add
      `credential_binding.provider` with the exact attached provider name.
+   - When an endpointless provider's credential must appear in a different
+     request location at one endpoint, set `credential_binding.placement`
+     (`auth_style` plus its `header_name`, `query_param`, or `path_template`)
+     on that endpoint. Overlapping bindings of one provider must use the same
+     placement.
 
 3. **Apply the change**:
    - **Adding a new policy**: Insert the new policy block under `network_policies`, maintaining the file's existing indentation and style.

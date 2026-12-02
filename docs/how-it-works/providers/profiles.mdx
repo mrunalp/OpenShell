@@ -169,6 +169,44 @@ This keeps one source of credential-binding authority for each provider.
 `credential_binding` is sandbox-scoped and is not accepted in a gateway-global
 policy.
 
+A binding can set its own `placement` when consumers of one credential expect
+it in different request locations. Each endpoint then accepts the credential
+only at its own placement, and replacing or removing the provider credential
+affects every binding:
+
+```yaml showLineNumbers={false}
+network_policies:
+  shared_api:
+    endpoints:
+      - host: api.example.com
+        port: 443
+        protocol: rest
+        access: full
+        credential_binding:
+          provider: work-api
+          placement:
+            auth_style: bearer
+            header_name: Authorization
+      - host: gateway.example.com
+        port: 443
+        protocol: rest
+        access: full
+        credential_binding:
+          provider: work-api
+          placement:
+            auth_style: header
+            header_name: x-api-key
+```
+
+`placement` accepts the profile `auth_style` values and requires the field
+that style uses. Fields for other styles are rejected. Without `placement`, the
+endpoint uses each credential's profile placement. The placement applies to
+every static credential the provider supplies at that endpoint. Bindings of
+one provider whose host, port, and path can match the same request must use the
+same placement; OpenShell rejects the policy update otherwise. Supervisors that
+do not enforce binding placement do not receive the policy or the affected
+credentials.
+
 For AWS endpoints, the binding and signing fields have separate jobs.
 `credential_binding.provider` selects the provider instance that supplies
 credentials. `credential_signing`, `signing_service`, and `signing_region`

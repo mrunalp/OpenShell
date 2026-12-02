@@ -4027,6 +4027,7 @@ credentials:
                     host: endpoint.host.clone(),
                     port: endpoint.port,
                     path: endpoint.path.clone(),
+                    placement: None,
                 })
                 .collect(),
         };

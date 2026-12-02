@@ -7191,6 +7191,7 @@ mod tests {
                     port: 443,
                     credential_binding: Some(openshell_core::proto::NetworkCredentialBinding {
                         provider: "work-gcp".to_string(),
+                        placement: None,
                     }),
                     ..Default::default()
                 }],

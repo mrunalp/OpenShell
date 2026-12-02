@@ -15,6 +15,18 @@ pub const PROTOCOL_MINOR: u32 = 0;
 /// Policy format implemented by a peer's registered Cedar backend.
 pub const POLICY_CEDAR_V1: &str = "openshell.policy.cedar.v1";
 
+/// Peer enforces `credential_binding.placement` on policy endpoints.
+pub const POLICY_CREDENTIAL_BINDING_PLACEMENT_V1: &str =
+    "openshell.policy.credential-binding-placement.v1";
+
+/// Versioned policy capabilities a supervisor reports in its hello.
+#[must_use]
+pub fn supervisor_policy_capabilities(cedar: bool) -> Vec<String> {
+    let mut capabilities = vec![POLICY_CREDENTIAL_BINDING_PLACEMENT_V1.to_string()];
+    capabilities.extend(capabilities_if(POLICY_CEDAR_V1, cedar));
+    capabilities
+}
+
 /// Whether a peer advertises the required versioned capability.
 #[must_use]
 pub fn has_capability(capabilities: &[String], required: &str) -> bool {

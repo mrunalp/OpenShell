@@ -2287,6 +2287,7 @@ network_policies:
                             host: "example.com".to_string(),
                             port: 80,
                             path: "/**".to_string(),
+                            placement: None,
                         }],
                         credential_identity: format!("provider:{key}"),
                         workload_credential_handle: if key == "API_KEY" {
