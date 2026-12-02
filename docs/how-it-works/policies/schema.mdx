@@ -171,7 +171,7 @@ the gateway host.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `credential_binding.provider` | string | None | Binds the static credentials of an attached provider whose profile defines no endpoints. Valid only in a sandbox policy. |
-| `credential_binding.placement` | object | Profile placement | Request location for the bound credentials at this endpoint only. Takes `auth_style` and the matching `header_name`, `query_param`, or `path_template`, with the same meanings as in a provider profile. Cannot be combined with `credential_signing`. |
+| `credential_binding.placement` | object | Profile placement | Request location for the bound credentials at this endpoint only. Takes `auth_style` and the matching `header_name`, `query_param`, or `path_template`, with the same meanings as in a provider profile, and also fixes the header value form. Requires a gateway that supports it. Cannot be combined with `credential_signing`. |
 | `request_body_credential_rewrite` | bool | `false` | Replaces ordinary static credential placeholders in REST bodies, including those with declared HTTP placement. |
 | `websocket_credential_rewrite` | bool | `false` | Replaces ordinary static credential placeholders in client WebSocket text messages, including those with declared HTTP placement. Requires `protocol: websocket`. |
 | `allow_uninspected_credentials` | bool | `false` | Allows a provider-credentialed endpoint to omit request inspection or use `tls: skip`. |

@@ -62,6 +62,7 @@ impl OpenShell for TestOpenShell {
         Ok(Response::new(HealthResponse {
             status: ServiceStatus::Healthy.into(),
             version: "test".to_string(),
+            supported_policy_capabilities: Vec::new(),
         }))
     }
 

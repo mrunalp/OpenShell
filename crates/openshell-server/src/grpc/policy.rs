@@ -2943,7 +2943,7 @@ pub fn require_policy_capabilities(
     if !openshell_core::extension_protocol::has_capability(
         &supported_capabilities,
         openshell_core::extension_protocol::POLICY_CREDENTIAL_BINDING_PLACEMENT_V1,
-    ) && policy.is_some_and(policy_has_credential_binding_placement)
+    ) && policy.is_some_and(openshell_policy::uses_credential_binding_placement)
     {
         return Err(Status::unimplemented(
             CREDENTIAL_BINDING_PLACEMENT_SUPPORT_REQUIRED,
@@ -2953,19 +2953,6 @@ pub fn require_policy_capabilities(
 }
 
 const CREDENTIAL_BINDING_PLACEMENT_SUPPORT_REQUIRED: &str = "credential_binding.placement requires a supervisor that enforces endpoint credential placement";
-
-fn policy_has_credential_binding_placement(policy: &ProtoSandboxPolicy) -> bool {
-    policy
-        .network_policies
-        .values()
-        .flat_map(|rule| &rule.endpoints)
-        .any(|endpoint| {
-            endpoint
-                .credential_binding
-                .as_ref()
-                .is_some_and(|binding| binding.placement.is_some())
-        })
-}
 
 /// Resolve the same effective configuration for authenticated RPCs and trusted
 /// readiness snapshots. Callers must authorize external access before entering.
@@ -5287,8 +5274,6 @@ pub(super) async fn handle_report_sandbox_configuration(
         .await
         .map_err(|e| Status::internal(format!("fetch sandbox failed: {e}")))?
         .ok_or_else(|| Status::not_found("sandbox not found"))?;
-    let sandbox_name = sandbox.object_name().to_string();
-    let workspace = sandbox.object_workspace().to_string();
     crate::compute::provisioning_deadline::refresh_configuration(
         &state.store,
         &mut sandbox,
@@ -5322,18 +5307,11 @@ pub(super) async fn handle_report_sandbox_configuration(
             "supervisor configuration instance has changed",
         ));
     }
+    // The report is already authorized for this sandbox. Read the effective
+    // configuration directly: the supervisor-facing capability gate decides
+    // what a supervisor may receive, not what the gateway may compare.
     if reported == ConfigurationAdmissionState::Accepted {
-        let mut config_request = Request::new(GetSandboxConfigRequest {
-            supported_capabilities: vec![
-                openshell_core::extension_protocol::POLICY_CEDAR_V1.to_string(),
-            ],
-            name: sandbox_name.clone(),
-            workspace_scope: Some(openshell_core::proto::workspace_selector(workspace.clone())),
-        });
-        *config_request.extensions_mut() = request.extensions().clone();
-        let config = handle_get_sandbox_config(state, config_request)
-            .await?
-            .into_inner();
+        let config = load_sandbox_config(state, &sandbox).await?;
         if !config.configuration_admitted || !configuration_generation_matches(&admission, &config)
         {
             return Err(Status::aborted(
@@ -5344,19 +5322,11 @@ pub(super) async fn handle_report_sandbox_configuration(
     } else if reported == ConfigurationAdmissionState::Rejected {
         // Runtime error strings may contain parser payloads. Only gateway-authored
         // diagnostics may be exposed verbatim through public sandbox status.
-        let mut config_request = Request::new(GetSandboxConfigRequest {
-            supported_capabilities: vec![
-                openshell_core::extension_protocol::POLICY_CEDAR_V1.to_string(),
-            ],
-            workspace_scope: Some(openshell_core::proto::workspace_selector(workspace)),
-            name: sandbox_name,
-        });
-        *config_request.extensions_mut() = request.extensions().clone();
-        admission.error = match handle_get_sandbox_config(state, config_request).await {
-            Ok(config) if !configuration_generation_matches(&admission, config.get_ref()) => {
+        admission.error = match load_sandbox_config(state, &sandbox).await {
+            Ok(config) if !configuration_generation_matches(&admission, &config) => {
                 return Err(Status::aborted("rejected configuration generation has changed"));
             }
-            Ok(config) if !config.get_ref().configuration_error.is_empty() => config.into_inner().configuration_error,
+            Ok(config) if !config.configuration_error.is_empty() => config.configuration_error,
             _ => "Effective configuration could not be activated; replace the policy or repair attached providers".to_string(),
         };
         if let Some(current) = current
@@ -15438,61 +15408,20 @@ mod tests {
 
     #[tokio::test]
     async fn provider_environment_delivers_endpoint_placements_to_capable_supervisors() {
+        use crate::grpc::test_support::{PLACEMENT_PROVIDER, store_credential_placement_fixture};
         use openshell_core::proto::{
-            GetSandboxProviderEnvironmentRequest, NetworkCredentialBinding,
-            NetworkCredentialPlacement, ProviderProfile, ProviderProfileCategory,
+            ConfigurationAdmissionState as Admission, GetSandboxConfigRequest,
+            GetSandboxProviderEnvironmentRequest, NetworkCredentialPlacement,
+            ReportSandboxConfigurationRequest, SandboxConfigurationAdmission,
         };
 
         let state = test_server_state().await;
-        state
-            .store
-            .put_message(&StoredProviderProfile {
-                metadata: Some(openshell_core::proto::datamodel::v1::ObjectMeta {
-                    id: "profile-shared-api".to_string(),
-                    name: "shared-api".to_string(),
-                    workspace: "default".to_string(),
-                    ..Default::default()
-                }),
-                profile: Some(ProviderProfile {
-                    id: "shared-api".to_string(),
-                    display_name: "Shared API".to_string(),
-                    category: ProviderProfileCategory::Other as i32,
-                    credentials: vec![openshell_core::proto::ProviderProfileCredential {
-                        name: "api_key".to_string(),
-                        env_vars: vec!["API_KEY".to_string()],
-                        ..Default::default()
-                    }],
-                    endpoints: Vec::new(),
-                    ..Default::default()
-                }),
-            })
-            .await
-            .unwrap();
-        let mut provider = test_provider("work-api", "shared-api");
-        provider.credentials = HashMap::from([("API_KEY".to_string(), "api-secret".to_string())]);
-        state.store.put_message(&provider).await.unwrap();
-
+        let policy = store_credential_placement_fixture(&state).await;
         let placement = |auth_style: &str, header_name: &str| NetworkCredentialPlacement {
             auth_style: auth_style.to_string(),
             header_name: header_name.to_string(),
             ..Default::default()
         };
-        let mut policy = test_policy_with_rule("shared_api", "bearer.example.com");
-        let rule = policy.network_policies.get_mut("shared_api").unwrap();
-        rule.endpoints[0].protocol = "rest".to_string();
-        rule.endpoints[0].access = openshell_core::proto::NetworkAccessPreset::Full as i32;
-        let mut raw = rule.endpoints[0].clone();
-        raw.host = "raw.example.com".to_string();
-        rule.endpoints[0].credential_binding = Some(NetworkCredentialBinding {
-            provider: "work-api".to_string(),
-            placement: Some(placement("bearer", "Authorization")),
-        });
-        raw.credential_binding = Some(NetworkCredentialBinding {
-            provider: "work-api".to_string(),
-            placement: Some(placement("header", "x-api-key")),
-        });
-        rule.endpoints.push(raw);
-        openshell_policy::ensure_sandbox_process_identity(&mut policy);
 
         assert!(require_policy_capabilities(Vec::new(), Some(&policy)).is_err());
         assert!(
@@ -15509,7 +15438,7 @@ mod tests {
                 "sb-endpoint-placement",
                 "endpoint-placement",
                 policy,
-                vec!["work-api".to_string()],
+                vec![PLACEMENT_PROVIDER.to_string()],
             ))
             .await
             .unwrap();
@@ -15552,6 +15481,59 @@ mod tests {
             legacy.readiness_reason,
             ProviderReadinessReason::UnsupportedSupervisor as i32
         );
+
+        // A capable supervisor's admission report is recorded. The gateway
+        // compares the generation with its own read, not a supervisor's view.
+        let sandbox_id = "sb-endpoint-placement";
+        let instance_id = uuid::Uuid::new_v4().to_string();
+        let report = |admission| {
+            with_sandbox(
+                Request::new(ReportSandboxConfigurationRequest {
+                    sandbox_id: sandbox_id.to_string(),
+                    admission: Some(admission),
+                    expected_instance_id: String::new(),
+                }),
+                sandbox_id,
+            )
+        };
+        handle_report_sandbox_configuration(
+            &state,
+            report(SandboxConfigurationAdmission {
+                instance_id: instance_id.clone(),
+                state: Admission::Pending.into(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let config = handle_get_sandbox_config(
+            &state,
+            with_sandbox(
+                Request::new(GetSandboxConfigRequest {
+                    name: "endpoint-placement".to_string(),
+                    supported_capabilities:
+                        openshell_core::extension_protocol::supervisor_policy_capabilities(false),
+                    ..Default::default()
+                }),
+                sandbox_id,
+            ),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert!(config.configuration_admitted);
+        let accepted = SandboxConfigurationAdmission {
+            instance_id,
+            state: Admission::Accepted.into(),
+            policy_version: config.version,
+            policy_hash: config.policy_hash,
+            config_revision: config.config_revision,
+            provider_env_revision: config.provider_env_revision,
+            error: String::new(),
+        };
+        handle_report_sandbox_configuration(&state, report(accepted))
+            .await
+            .expect("capable supervisor acceptance must be recorded");
     }
 
     #[tokio::test]

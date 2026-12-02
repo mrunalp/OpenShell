@@ -1142,6 +1142,9 @@ pub async fn sandbox_create(
             .await?;
 
     let policy = load_sandbox_policy(policy)?;
+    if let Some(policy) = &policy {
+        require_gateway_policy_support(&mut client, policy).await?;
+    }
     let resource_limits = if template.is_none() {
         build_sandbox_resource_limits(cpu, memory)?
     } else {
@@ -2066,6 +2069,38 @@ fn merge_rootfs_tar_driver_config(
 /// validates it.
 fn load_sandbox_policy(cli_path: Option<&str>) -> Result<Option<SandboxPolicy>> {
     openshell_policy::load_sandbox_policy(cli_path)
+}
+
+/// Refuse to submit `credential_binding.placement` to a gateway that does not
+/// advertise it. An older gateway drops the unknown field while decoding and
+/// would apply the provider profile placement at that endpoint instead.
+async fn require_gateway_policy_support(
+    client: &mut GrpcClient,
+    policy: &SandboxPolicy,
+) -> Result<()> {
+    if !openshell_policy::uses_credential_binding_placement(policy) {
+        return Ok(());
+    }
+    let health = client
+        .health(openshell_core::proto::HealthRequest {})
+        .await
+        .into_diagnostic()?
+        .into_inner();
+    check_gateway_policy_support(policy, &health.supported_policy_capabilities)
+}
+
+fn check_gateway_policy_support(policy: &SandboxPolicy, supported: &[String]) -> Result<()> {
+    if openshell_policy::uses_credential_binding_placement(policy)
+        && !openshell_core::extension_protocol::has_capability(
+            supported,
+            openshell_core::extension_protocol::POLICY_CREDENTIAL_BINDING_PLACEMENT_V1,
+        )
+    {
+        return Err(miette::miette!(
+            "the gateway does not support credential_binding.placement; upgrade every gateway replica before using it"
+        ));
+    }
+    Ok(())
 }
 
 /// Sync files to or from a sandbox.
@@ -6362,6 +6397,7 @@ pub async fn sandbox_policy_set(
         .ok_or_else(|| miette::miette!("No policy loaded from {policy_path}"))?;
 
     let mut client = grpc_client(server, tls).await?;
+    require_gateway_policy_support(&mut client, &policy).await?;
 
     // Get the current revision to detect no-ops and, for a Cedar file, to
     // keep the configuration the file cannot carry.
@@ -7811,6 +7847,26 @@ mod tests {
         assert_eq!(update.network_middlewares, current.network_middlewares);
         assert_eq!(update.endpoint_settings, current.endpoint_settings);
         assert!(update.provider_credential_rules.is_empty());
+    }
+
+    #[test]
+    fn credential_binding_placement_requires_gateway_support() {
+        use super::check_gateway_policy_support;
+
+        let policy = |placement: &str| {
+            openshell_policy::parse_sandbox_policy(&format!(
+                "version: 1\nnetwork_policies:\n  api:\n    endpoints:\n      - {{host: api.example.com, port: 443, credential_binding: {{provider: p{placement}}}}}\n"
+            ))
+            .expect("policy")
+        };
+        let placed = policy(", placement: {auth_style: header, header_name: x-api-key}");
+        let supported = openshell_core::extension_protocol::gateway_policy_capabilities();
+
+        // An older gateway advertises nothing and would drop the field.
+        assert!(check_gateway_policy_support(&placed, &[]).is_err());
+        assert!(check_gateway_policy_support(&placed, &supported).is_ok());
+        // Policies without placement never depend on the capability.
+        assert!(check_gateway_policy_support(&policy(""), &[]).is_ok());
     }
 
     #[test]

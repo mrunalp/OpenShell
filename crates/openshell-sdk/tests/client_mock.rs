@@ -353,6 +353,7 @@ impl OpenShell for TestOpenShell {
         Ok(Response::new(proto::HealthResponse {
             status: proto::ServiceStatus::Healthy.into(),
             version: "test-1.2.3".to_string(),
+            supported_policy_capabilities: Vec::new(),
         }))
     }
 

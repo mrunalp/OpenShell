@@ -2708,6 +2708,21 @@ pub fn validate_authored_rule_names(
 }
 
 /// Validate credential-binding structure without resolving attached providers.
+/// Whether any endpoint's credential binding sets its own placement.
+#[must_use]
+pub fn uses_credential_binding_placement(policy: &SandboxPolicy) -> bool {
+    policy
+        .network_policies
+        .values()
+        .flat_map(|rule| &rule.endpoints)
+        .any(|endpoint| {
+            endpoint
+                .credential_binding
+                .as_ref()
+                .is_some_and(|binding| binding.placement.is_some())
+        })
+}
+
 pub fn validate_credential_bindings(
     policy: &SandboxPolicy,
 ) -> std::result::Result<(), Vec<String>> {

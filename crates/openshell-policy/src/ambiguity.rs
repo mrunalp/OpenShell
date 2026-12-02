@@ -107,7 +107,7 @@ pub fn find_endpoint_ambiguities(policy: &SandboxPolicy) -> Vec<EndpointAmbiguit
                 left.endpoint.credential_binding.as_ref(),
                 right.endpoint.credential_binding.as_ref(),
             ) && left_binding.provider == right_binding.provider
-                && path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
+                && credential_path_patterns_overlap(&left.endpoint.path, &right.endpoint.path)
             {
                 push_conflict(
                     &mut conflicts,
@@ -444,6 +444,24 @@ fn path_patterns_overlap(left: &str, right: &str) -> bool {
         return true;
     }
     runtime_path_patterns_overlap(left, right)
+}
+
+/// Overlap as static credential binding paths match at runtime, where a
+/// trailing `/**` also selects the named path itself (`/v1/**` matches `/v1`).
+fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
+    let variants = |pattern: &str| {
+        let subtree_root = pattern
+            .strip_suffix("/**")
+            .filter(|prefix| !prefix.is_empty());
+        std::iter::once(pattern.to_string())
+            .chain(subtree_root.map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    variants(left).iter().any(|left| {
+        variants(right)
+            .iter()
+            .any(|right| path_patterns_overlap(left, right))
+    })
 }
 
 /// Match the runtime route-selection rank used by `L7EndpointConfig`.
@@ -1022,6 +1040,11 @@ mod tests {
                 bound("*.example.com", "", Some("x-token")),
                 bound("api.example.com", "", Some("x-api-key")),
             ),
+            // A subtree selector also matches its root path at runtime.
+            (
+                bound("api.example.com", "/v1", None),
+                bound("api.example.com", "/v1/**", Some("x-api-key")),
+            ),
         ] {
             let ambiguities = find_endpoint_ambiguities(&policy_with(left, right));
             assert_eq!(ambiguities.len(), 1);
@@ -1045,6 +1068,10 @@ mod tests {
             (
                 bound("api.example.com", "/v1/**", None),
                 bound("api.example.com", "/v2/**", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/v1", None),
+                bound("api.example.com", "/v10/**", Some("x-api-key")),
             ),
         ] {
             assert!(find_endpoint_ambiguities(&policy_with(left, right)).is_empty());

@@ -252,7 +252,7 @@ mod tests {
     // The service backend HTTP version is part of both schemas. Legacy
     // endpoint records omit it and continue to use HTTP/1.1.
     const PUBLIC_RPC_SCHEMA_SHA256: &str =
-        "14ebaf33fdc17b0fdcf1226e611b3fb3641360cc66090fbef13aa006c27b670e";
+        "7eccd2a087b810110d4aac9a3048b54ef1647c7fc89daffd837ae3f85488d18e";
     // The storage.v2 refresh root adds retired handles and the first mint's
     // provider revision. All fields from the prior root retain their wire tags.
     const DURABLE_SCHEMA_SHA256: &str =

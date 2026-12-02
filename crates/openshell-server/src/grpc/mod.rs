@@ -284,6 +284,8 @@ impl OpenShell for OpenShellService {
         Ok(Response::new(HealthResponse {
             status: ServiceStatus::Healthy.into(),
             version: openshell_core::VERSION.to_string(),
+            supported_policy_capabilities:
+                openshell_core::extension_protocol::gateway_policy_capabilities(),
         }))
     }
 
@@ -1562,10 +1564,10 @@ pub mod test_support {
                     supports_provider_readiness: false,
                     redirected: false,
                     supports_session_redirect: false,
-                    supported_capabilities: openshell_core::extension_protocol::capabilities_if(
-                        openshell_core::extension_protocol::POLICY_CEDAR_V1,
-                        features == StreamFeatures::Apply,
-                    ),
+                    supported_capabilities:
+                        openshell_core::extension_protocol::supervisor_policy_capabilities(
+                            features == StreamFeatures::Apply,
+                        ),
                 })),
             })
             .await
@@ -1757,6 +1759,96 @@ pub mod test_support {
             }),
             ..Default::default()
         }
+    }
+
+    /// Provider attached by [`store_credential_placement_fixture`].
+    pub const PLACEMENT_PROVIDER: &str = "work-api";
+
+    /// Store an endpointless provider profile and an attached-ready provider,
+    /// and return a policy binding its one static credential with a Bearer
+    /// placement at one endpoint and a raw `x-api-key` placement at another.
+    pub async fn store_credential_placement_fixture(
+        state: &ServerState,
+    ) -> openshell_core::proto::SandboxPolicy {
+        use openshell_core::proto::{
+            NetworkAccessPreset, NetworkCredentialBinding, NetworkCredentialPlacement,
+            NetworkEndpoint, NetworkPolicyRule, Provider, ProviderProfile, ProviderProfileCategory,
+            ProviderProfileCredential, SandboxPolicy, datamodel::v1::ObjectMeta,
+        };
+
+        state
+            .store
+            .put_message(&crate::storage_proto::StoredProviderProfile {
+                metadata: Some(ObjectMeta {
+                    id: "profile-shared-api".to_string(),
+                    name: "shared-api".to_string(),
+                    workspace: "default".to_string(),
+                    ..Default::default()
+                }),
+                profile: Some(ProviderProfile {
+                    id: "shared-api".to_string(),
+                    display_name: "Shared API".to_string(),
+                    category: ProviderProfileCategory::Other as i32,
+                    credentials: vec![ProviderProfileCredential {
+                        name: "api_key".to_string(),
+                        env_vars: vec!["API_KEY".to_string()],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            })
+            .await
+            .unwrap();
+        state
+            .store
+            .put_message(&Provider {
+                metadata: Some(ObjectMeta {
+                    id: format!("provider-{PLACEMENT_PROVIDER}"),
+                    name: PLACEMENT_PROVIDER.to_string(),
+                    workspace: "default".to_string(),
+                    ..Default::default()
+                }),
+                r#type: "shared-api".to_string(),
+                credentials: std::iter::once(("API_KEY".to_string(), "api-secret".to_string()))
+                    .collect(),
+                profile_workspace: "default".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let endpoint = |host: &str, auth_style: &str, header_name: &str| NetworkEndpoint {
+            host: host.to_string(),
+            port: 443,
+            protocol: "rest".to_string(),
+            access: NetworkAccessPreset::Full as i32,
+            credential_binding: Some(NetworkCredentialBinding {
+                provider: PLACEMENT_PROVIDER.to_string(),
+                placement: Some(NetworkCredentialPlacement {
+                    auth_style: auth_style.to_string(),
+                    header_name: header_name.to_string(),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut policy = SandboxPolicy {
+            network_policies: std::iter::once((
+                "shared_api".to_string(),
+                NetworkPolicyRule {
+                    name: "shared_api".to_string(),
+                    endpoints: vec![
+                        endpoint("bearer.example.com", "bearer", "Authorization"),
+                        endpoint("raw.example.com", "header", "x-api-key"),
+                    ],
+                    ..Default::default()
+                },
+            ))
+            .collect(),
+            ..Default::default()
+        };
+        openshell_policy::ensure_sandbox_process_identity(&mut policy);
+        policy
     }
 }
 

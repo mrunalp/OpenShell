@@ -5,7 +5,7 @@
 
 use crate::secrets::{
     CREDENTIAL_PATH_SLOT, CredentialPlacement, CredentialUseMarker, CredentialUses,
-    STALE_CREDENTIAL_VERSION, SecretResolver,
+    HeaderValueForm, STALE_CREDENTIAL_VERSION, SecretResolver,
 };
 use crate::{
     endpoint_path::EndpointPathPattern,
@@ -1514,13 +1514,27 @@ pub fn endpoint_credential_placement(
             return Err(format!("{field} is not used by auth_style {style}"));
         }
     }
-    placement_from_fields(
+    let compiled = placement_from_fields(
         &placement.auth_style,
         &placement.header_name,
         &placement.query_param,
         &placement.path_template,
     )
-    .ok_or_else(|| diagnostic.to_string())
+    .ok_or_else(|| diagnostic.to_string())?;
+    // An explicit binding authorizes one exact header value form, unlike a
+    // profile placement, which accepts any form in its header.
+    Ok(match (style.as_str(), compiled) {
+        ("bearer", CredentialPlacement::Header(name)) => {
+            CredentialPlacement::ExplicitHeader(name, HeaderValueForm::Bearer)
+        }
+        ("header", CredentialPlacement::Header(name)) => {
+            CredentialPlacement::ExplicitHeader(name, HeaderValueForm::Raw)
+        }
+        ("basic", CredentialPlacement::Header(name)) => {
+            CredentialPlacement::ExplicitHeader(name, HeaderValueForm::Basic)
+        }
+        (_, compiled) => compiled,
+    })
 }
 
 fn placement_from_fields(
@@ -2091,6 +2105,63 @@ mod tests {
                 .unwrap_err()
                 .is_endpoint_mismatch()
         );
+    }
+
+    #[test]
+    fn endpoint_placement_enforces_the_header_value_form() {
+        use base64::Engine as _;
+        let state = multi_endpoint_state(
+            vec![
+                endpoint(
+                    "bearer.example.com",
+                    "/**",
+                    Some(("bearer", "Authorization")),
+                ),
+                endpoint("raw.example.com", "/**", Some(("header", "Authorization"))),
+                endpoint("basic.example.com", "/**", Some(("basic", ""))),
+                endpoint("profile.example.com", "/**", None),
+            ],
+            HashMap::new(),
+        );
+        let reference = state.snapshot().child_env["API_KEY"].clone();
+        let basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("user:{reference}"))
+        );
+        let forms = [
+            ("raw", reference.clone()),
+            ("bearer", format!("Bearer {reference}")),
+            ("token", format!("token {reference}")),
+            ("basic", basic),
+        ];
+        for (host, allowed) in [
+            ("bearer.example.com", &["bearer"][..]),
+            ("raw.example.com", &["raw"][..]),
+            ("basic.example.com", &["basic"][..]),
+            // Profile placement keeps accepting every form in its header.
+            (
+                "profile.example.com",
+                &["raw", "bearer", "token", "basic"][..],
+            ),
+        ] {
+            let resolver = state.resolver_for_endpoint(host, 443, "/").unwrap();
+            for (form, value) in &forms {
+                let result = resolver.rewrite_header_value_for_name("Authorization", value);
+                if allowed.contains(form) {
+                    assert!(
+                        result.as_ref().is_ok_and(Option::is_some),
+                        "{host} must accept {form}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        result.as_ref().is_err_and(
+                            crate::secrets::UnresolvedPlaceholderError::is_placement_mismatch
+                        ),
+                        "{host} must reject {form}: {result:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

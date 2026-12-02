@@ -199,13 +199,21 @@ network_policies:
 ```
 
 `placement` accepts the profile `auth_style` values and requires the field
-that style uses. Fields for other styles are rejected. Without `placement`, the
-endpoint uses each credential's profile placement. The placement applies to
-every static credential the provider supplies at that endpoint. Bindings of
-one provider whose host, port, and path can match the same request must use the
-same placement; OpenShell rejects the policy update otherwise. Supervisors that
-do not enforce binding placement do not receive the policy or the affected
-credentials.
+that style uses. Fields for other styles are rejected. Unlike a profile
+placement, a binding placement also fixes the header value form: `bearer`
+accepts only `Bearer <placeholder>`, `header` only the bare placeholder, and
+`basic` only an `Authorization: Basic` value. Without `placement`, the endpoint
+uses each credential's profile placement. The placement applies to every static
+credential the provider supplies at that endpoint.
+
+Bindings of one provider whose host, port, and path can match the same request
+must use the same placement; OpenShell rejects the policy update otherwise. A
+`/v1/**` path also matches `/v1`.
+
+Upgrade every gateway replica before using `placement`. An older gateway drops
+the field and applies the profile placement, so the CLI refuses to submit such a
+policy to a gateway that does not advertise support. Supervisors that do not
+enforce binding placement do not receive the policy or the affected credentials.
 
 For AWS endpoints, the binding and signing fields have separate jobs.
 `credential_binding.provider` selects the provider instance that supplies

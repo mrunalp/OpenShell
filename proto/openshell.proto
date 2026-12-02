@@ -1076,6 +1076,12 @@ message HealthResponse {
 
   // Service version.
   string version = 2;
+
+  // Versioned policy features this gateway accepts and preserves, such as
+  // "openshell.policy.credential-binding-placement.v1". Clients check it
+  // before submitting a policy that uses one, because an older gateway
+  // silently drops fields it does not know.
+  repeated string supported_policy_capabilities = 3;
 }
 
 // Current-user request. The identity comes from the authenticated request.

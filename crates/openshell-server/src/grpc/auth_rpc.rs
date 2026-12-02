@@ -21,8 +21,8 @@ use crate::auth::identity::IdentityProvider;
 use crate::auth::principal::{Principal, SandboxIdentitySource, SandboxPrincipal};
 use openshell_core::proto::{
     ExtensionServiceCredential, GetCurrentUserRequest, GetCurrentUserResponse,
-    GetSandboxConfigRequest, IssueSandboxTokenRequest, IssueSandboxTokenResponse,
-    RefreshSandboxTokenRequest, RefreshSandboxTokenResponse, Sandbox,
+    IssueSandboxTokenRequest, IssueSandboxTokenResponse, RefreshSandboxTokenRequest,
+    RefreshSandboxTokenResponse, Sandbox,
 };
 use openshell_extension_core::{ExtensionAudience, ExtensionCallerKind, MAX_EXTENSION_TOKEN_TTL};
 use std::collections::{HashMap, HashSet};
@@ -347,22 +347,10 @@ pub async fn handle_refresh_sandbox_token(
             "extension credential minting rate limit exceeded for this sandbox",
         ));
     } else {
-        let mut config_request = Request::new(GetSandboxConfigRequest {
-            supported_capabilities: vec![
-                openshell_core::extension_protocol::POLICY_CEDAR_V1.to_string(),
-            ],
-            name: sandbox_record
-                .metadata
-                .as_ref()
-                .map_or_else(String::new, |metadata| metadata.name.clone()),
-            workspace_scope: None,
-        });
-        config_request
-            .extensions_mut()
-            .insert(Principal::Sandbox(sandbox.clone()));
-        let available = super::policy::handle_get_sandbox_config(state, config_request)
+        // The refresh is already authenticated for this sandbox. The
+        // supervisor-facing capability gate does not apply to this read.
+        let available = super::policy::load_sandbox_config(state, &sandbox_record)
             .await?
-            .into_inner()
             .supervisor_middleware_services;
         mint_extension_credentials(
             issuer,
@@ -936,6 +924,38 @@ mod tests {
             events[1]["resources"],
             serde_json::json!([{"type": "extension_service", "name": "unknown-service"}])
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_reads_middleware_services_from_a_placement_policy() {
+        use crate::grpc::test_support::{PLACEMENT_PROVIDER, store_credential_placement_fixture};
+
+        let state = state_with_issuer().await;
+        let policy = store_credential_placement_fixture(&state).await;
+        let mut sandbox = state
+            .store
+            .get_message::<Sandbox>("sandbox-a")
+            .await
+            .expect("load sandbox")
+            .expect("sandbox");
+        let spec = sandbox.spec.as_mut().expect("spec");
+        spec.policy = Some(policy);
+        spec.providers = vec![PLACEMENT_PROVIDER.to_string()];
+        state.store.put_message(&sandbox).await.unwrap();
+
+        let mut request = Request::new(RefreshSandboxTokenRequest {
+            extension_service_names: vec!["unknown-service".to_string()],
+        });
+        request
+            .extensions_mut()
+            .insert(sandbox_principal("sandbox-a"));
+        authorize_refresh(&state, &mut request).await;
+        // The gateway's own configuration read must not apply the
+        // supervisor-facing capability gate; it reaches service selection.
+        let error = handle_refresh_sandbox_token(&state, request)
+            .await
+            .expect_err("unknown extension service must be rejected");
+        assert_eq!(error.code(), tonic::Code::PermissionDenied, "{error:?}");
     }
 
     #[tokio::test]

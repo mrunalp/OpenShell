@@ -19,6 +19,12 @@ pub const POLICY_CEDAR_V1: &str = "openshell.policy.cedar.v1";
 pub const POLICY_CREDENTIAL_BINDING_PLACEMENT_V1: &str =
     "openshell.policy.credential-binding-placement.v1";
 
+/// Versioned policy features a gateway accepts and preserves in `Health`.
+#[must_use]
+pub fn gateway_policy_capabilities() -> Vec<String> {
+    vec![POLICY_CREDENTIAL_BINDING_PLACEMENT_V1.to_string()]
+}
+
 /// Versioned policy capabilities a supervisor reports in its hello.
 #[must_use]
 pub fn supervisor_policy_capabilities(cedar: bool) -> Vec<String> {
