@@ -258,6 +258,10 @@ pub struct SecretResolver {
     request_location: Option<RequestCredentialLocation>,
     /// Value form of the header currently being rewritten, if any.
     header_form: Option<HeaderValueForm>,
+    /// Keys whose placement an endpoint binding set explicitly. They resolve
+    /// only at that placement: never in rewritten bodies, WebSocket messages,
+    /// or trusted signing.
+    explicit_placement_keys: HashSet<String>,
     denied_env_keys: HashSet<String>,
     identity_bound_env_keys: HashSet<String>,
     revision_fallback_allowed_revisions: HashMap<String, Arc<HashSet<u64>>>,
@@ -537,6 +541,7 @@ impl SecretResolver {
                 placements: HashMap::new(),
                 request_location: None,
                 header_form: None,
+                explicit_placement_keys: HashSet::new(),
                 denied_env_keys: HashSet::new(),
                 identity_bound_env_keys: HashSet::new(),
                 revision_fallback_allowed_revisions: HashMap::new(),
@@ -597,6 +602,7 @@ impl SecretResolver {
                     placements: HashMap::new(),
                     request_location: None,
                     header_form: None,
+                    explicit_placement_keys: HashSet::new(),
                     denied_env_keys: HashSet::new(),
                     identity_bound_env_keys: HashSet::new(),
                     revision_fallback_allowed_revisions: HashMap::new(),
@@ -609,12 +615,14 @@ impl SecretResolver {
     pub fn merge<'a>(resolvers: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
         let mut by_placeholder = HashMap::new();
         let mut placements = HashMap::new();
+        let mut explicit_placement_keys = HashSet::new();
         let mut denied_env_keys = HashSet::new();
         let mut identity_bound_env_keys = HashSet::new();
         let mut revision_fallback_allowed_revisions = HashMap::new();
         for resolver in resolvers {
             by_placeholder.extend(resolver.by_placeholder.clone());
             placements.extend(resolver.placements.clone());
+            explicit_placement_keys.extend(resolver.explicit_placement_keys.iter().cloned());
             denied_env_keys.extend(resolver.denied_env_keys.iter().cloned());
             identity_bound_env_keys.extend(resolver.identity_bound_env_keys.iter().cloned());
             revision_fallback_allowed_revisions
@@ -629,6 +637,7 @@ impl SecretResolver {
                 placements,
                 request_location: None,
                 header_form: None,
+                explicit_placement_keys,
                 denied_env_keys,
                 identity_bound_env_keys,
                 revision_fallback_allowed_revisions,
@@ -667,6 +676,7 @@ impl SecretResolver {
             placements: self.placements.clone(),
             request_location: None,
             header_form: None,
+            explicit_placement_keys: self.explicit_placement_keys.clone(),
             denied_env_keys,
             identity_bound_env_keys: bound_keys.clone(),
             revision_fallback_allowed_revisions,
@@ -680,6 +690,12 @@ impl SecretResolver {
         placements: HashMap<String, CredentialPlacement>,
     ) -> Self {
         self.placements = placements;
+        self
+    }
+
+    /// Mark keys whose placement an endpoint binding set explicitly.
+    pub(crate) fn with_explicit_placement_keys(mut self, keys: HashSet<String>) -> Self {
+        self.explicit_placement_keys = keys;
         self
     }
 
@@ -717,8 +733,10 @@ impl SecretResolver {
             self.request_location,
             Some(RequestCredentialLocation::Body | RequestCredentialLocation::WebSocket)
         ) {
-            // Only explicit endpoint-policy rewrite wrappers choose these contexts.
-            return true;
+            // Only explicit endpoint-policy rewrite wrappers choose these
+            // contexts. A binding placement names the one location its
+            // credential may appear, which excludes payload rewriting.
+            return !self.explicit_placement_keys.contains(key);
         }
         let Some(placement) = self.placements.get(key) else {
             return matches!(self.request_location.as_ref(), Some(RequestCredentialLocation::Header(name)) if name.eq_ignore_ascii_case("authorization"));
@@ -879,6 +897,14 @@ impl SecretResolver {
             return Err(UnresolvedPlaceholderError {
                 location,
                 reason: UnresolvedPlaceholderReason::EndpointMismatch,
+            });
+        }
+        // Trusted transforms such as signing place the value themselves, which
+        // an explicit binding placement does not authorize.
+        if self.explicit_placement_keys.contains(key) {
+            return Err(UnresolvedPlaceholderError {
+                location,
+                reason: UnresolvedPlaceholderReason::PlacementMismatch,
             });
         }
         let placeholder = placeholder_for_env_key(key);

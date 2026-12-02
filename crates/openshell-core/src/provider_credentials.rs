@@ -710,11 +710,18 @@ impl ProviderCredentialState {
         };
         let mut allowed = HashSet::new();
         let mut placements = HashMap::new();
+        let mut explicit_placement_keys = HashSet::new();
         for (key, binding) in &inner.static_credential_bindings {
             match endpoint_placement(binding, &host_labels, port, &request_path) {
-                EndpointPlacement::Authorized(placement) => {
+                EndpointPlacement::Authorized {
+                    placement,
+                    explicit,
+                } => {
                     allowed.insert(key.clone());
                     placements.insert(key.clone(), placement.clone());
+                    if explicit {
+                        explicit_placement_keys.insert(key.clone());
+                    }
                 }
                 // Bindings that disagree on placement for one request select
                 // no location, so the credential is not resolved.
@@ -766,7 +773,8 @@ impl ProviderCredentialState {
                     &inner.known_static_credential_keys,
                     &allowed,
                     revision_fallback_allowed_revisions,
-                );
+                )
+                .with_explicit_placement_keys(explicit_placement_keys);
             // Attributed to the same snapshot as `revision` above.
             Arc::new(self.track_resolver(scoped, &inner))
         });
@@ -1672,7 +1680,11 @@ fn binding_error(message: &str) -> StaticCredentialBindingError {
 }
 
 enum EndpointPlacement<'a> {
-    Authorized(&'a CredentialPlacement),
+    Authorized {
+        placement: &'a CredentialPlacement,
+        /// Some matching endpoint binding set this placement itself.
+        explicit: bool,
+    },
     Conflicting,
     Unbound,
 }
@@ -1686,10 +1698,12 @@ fn endpoint_placement<'a>(
     path: &str,
 ) -> EndpointPlacement<'a> {
     let mut selected = None;
+    let mut explicit = false;
     for endpoint in &binding.endpoints {
         if !static_credential_endpoint_matches(endpoint, host_labels, port, path) {
             continue;
         }
+        explicit |= endpoint.placement.is_some();
         let placement = endpoint.placement.as_ref().unwrap_or(&binding.placement);
         match selected {
             None => selected = Some(placement),
@@ -1697,7 +1711,12 @@ fn endpoint_placement<'a>(
             Some(_) => return EndpointPlacement::Conflicting,
         }
     }
-    selected.map_or(EndpointPlacement::Unbound, EndpointPlacement::Authorized)
+    selected.map_or(EndpointPlacement::Unbound, |placement| {
+        EndpointPlacement::Authorized {
+            placement,
+            explicit,
+        }
+    })
 }
 
 fn static_credential_endpoint_matches(
@@ -2217,6 +2236,66 @@ mod tests {
                 "{host}: expired credential must be reported as unavailable: {error:?}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_placement_excludes_payload_rewriting_and_signing() {
+        let state = multi_endpoint_state(
+            vec![
+                endpoint("explicit.example.com", "/**", Some(("header", "x-api-key"))),
+                endpoint("profile.example.com", "/**", None),
+            ],
+            HashMap::new(),
+        );
+        let reference = state.snapshot().child_env["API_KEY"].clone();
+        let explicit = state
+            .resolver_for_endpoint("explicit.example.com", 443, "/")
+            .unwrap();
+        assert_eq!(
+            explicit
+                .rewrite_header_value_for_name("x-api-key", &reference)
+                .unwrap(),
+            Some("synthetic".into())
+        );
+        let mut body = format!("{{\"key\":\"{reference}\"}}");
+        assert!(
+            explicit
+                .rewrite_text_placeholders(&mut body, "body")
+                .unwrap_err()
+                .is_placement_mismatch()
+        );
+        let mut message = reference.clone();
+        assert!(
+            explicit
+                .rewrite_websocket_text_placeholders(&mut message)
+                .unwrap_err()
+                .is_placement_mismatch()
+        );
+        assert!(
+            explicit
+                .resolve_current_env_key_checked("API_KEY", "sigv4")
+                .unwrap_err()
+                .is_placement_mismatch()
+        );
+
+        // Profile placement keeps honoring explicit endpoint rewrite policy.
+        let profile = state
+            .resolver_for_endpoint("profile.example.com", 443, "/")
+            .unwrap();
+        let mut body = format!("{{\"key\":\"{reference}\"}}");
+        assert_eq!(
+            profile
+                .rewrite_text_placeholders(&mut body, "body")
+                .unwrap(),
+            1
+        );
+        assert!(body.contains("synthetic"));
+        assert_eq!(
+            profile
+                .resolve_current_env_key_checked("API_KEY", "sigv4")
+                .unwrap(),
+            Some("synthetic")
+        );
     }
 
     #[test]

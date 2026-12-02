@@ -2916,19 +2916,48 @@ async fn handle_get_sandbox_config_inner(
     .await?;
     let config = load_sandbox_config(state, &sandbox).await?;
     if matches!(principal, Principal::Sandbox(_)) {
+        if placement_capability_missing(&req.supported_capabilities, config.policy.as_ref()) {
+            return Ok(Response::new(unsupported_placement_config(config)));
+        }
         require_policy_capabilities(req.supported_capabilities, config.policy.as_ref())?;
     }
     Ok(Response::new(config))
 }
 
+/// Deliver a placement-bearing policy to a polling supervisor that cannot
+/// enforce it as a configuration that is not admitted, as push delivery does.
+/// Supervisors treat an RPC error as transient and would keep their previous
+/// policy and credentials, including the old placement; an unadmitted
+/// configuration applies their configured validation failure mode instead.
+fn unsupported_placement_config(config: GetSandboxConfigResponse) -> GetSandboxConfigResponse {
+    GetSandboxConfigResponse {
+        policy: None,
+        supervisor_middleware_services: Vec::new(),
+        configuration_admitted: false,
+        configuration_error: CREDENTIAL_BINDING_PLACEMENT_SUPPORT_REQUIRED.to_string(),
+        ..config
+    }
+}
+
+fn placement_capability_missing(
+    supported_capabilities: &[String],
+    policy: Option<&ProtoSandboxPolicy>,
+) -> bool {
+    !openshell_core::extension_protocol::has_capability(
+        supported_capabilities,
+        openshell_core::extension_protocol::POLICY_CREDENTIAL_BINDING_PLACEMENT_V1,
+    ) && policy.is_some_and(openshell_policy::uses_credential_binding_placement)
+}
+
 const CEDAR_SUPPORT_REQUIRED: &str = "Cedar policy requires a supervisor with Cedar support";
 
-/// Refuses a Cedar policy to a supervisor that did not report Cedar support.
+/// Refuses a policy that needs a capability the supervisor did not report.
 ///
-/// Callers must not answer with an empty compatibility configuration
-/// instead: an older supervisor might treat it as a usable YAML
+/// Callers must not answer a Cedar policy with an empty compatibility
+/// configuration instead: an older supervisor might treat it as a usable YAML
 /// configuration. Pushed configuration delivers the refusal as a
-/// configuration that is not admitted.
+/// configuration that is not admitted, and polling delivers a missing
+/// placement capability the same way.
 pub fn require_policy_capabilities(
     supported_capabilities: Vec<String>,
     policy: Option<&ProtoSandboxPolicy>,
@@ -2940,11 +2969,7 @@ pub fn require_policy_capabilities(
     {
         return Err(Status::unimplemented(CEDAR_SUPPORT_REQUIRED));
     }
-    if !openshell_core::extension_protocol::has_capability(
-        &supported_capabilities,
-        openshell_core::extension_protocol::POLICY_CREDENTIAL_BINDING_PLACEMENT_V1,
-    ) && policy.is_some_and(openshell_policy::uses_credential_binding_placement)
-    {
+    if placement_capability_missing(&supported_capabilities, policy) {
         return Err(Status::unimplemented(
             CREDENTIAL_BINDING_PLACEMENT_SUPPORT_REQUIRED,
         ));
@@ -15534,6 +15559,34 @@ mod tests {
         handle_report_sandbox_configuration(&state, report(accepted))
             .await
             .expect("capable supervisor acceptance must be recorded");
+
+        // A polling supervisor without the capability receives a
+        // configuration that is not admitted, so it applies its validation
+        // failure mode instead of retrying with its previous placement.
+        let legacy_config = handle_get_sandbox_config(
+            &state,
+            with_sandbox(
+                Request::new(GetSandboxConfigRequest {
+                    name: "endpoint-placement".to_string(),
+                    supported_capabilities: vec![
+                        openshell_core::extension_protocol::POLICY_CEDAR_V1.to_string(),
+                    ],
+                    ..Default::default()
+                }),
+                sandbox_id,
+            ),
+        )
+        .await
+        .expect("legacy supervisor receives an unadmitted configuration")
+        .into_inner();
+        assert!(!legacy_config.configuration_admitted);
+        assert!(legacy_config.policy.is_none());
+        assert!(!legacy_config.configuration_error.is_empty());
+        assert_eq!(legacy_config.version, config.version);
+        assert_eq!(
+            legacy_config.provider_env_revision,
+            config.provider_env_revision
+        );
     }
 
     #[tokio::test]

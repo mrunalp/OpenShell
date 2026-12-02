@@ -3,6 +3,8 @@
 
 //! Validation for endpoint selectors whose policy-derived behavior conflicts.
 
+use openshell_core::endpoint_path::EndpointPathPattern;
+use openshell_core::host_pattern::HostPattern;
 use openshell_core::proto::{
     NetworkCredentialPlacement, NetworkEndpoint, NetworkEnforcementMode, NetworkTlsMode,
     SandboxPolicy,
@@ -475,6 +477,13 @@ fn credential_host_patterns_overlap(left: &str, right: &str) -> bool {
     if left.is_empty() || right.is_empty() {
         return true;
     }
+    // An exact host selects one request host, so the runtime matcher answers
+    // the question directly.
+    for (exact, other) in [(left, right), (right, left)] {
+        if !exact.contains(['*', '?', '[']) {
+            return HostPattern::new(other).map_or(true, |pattern| pattern.matches(exact));
+        }
+    }
     let (Some(left), Some(right)) = (labels(left), labels(right)) else {
         // Invalid host patterns are rejected elsewhere; stay conservative.
         return true;
@@ -517,26 +526,19 @@ fn credential_host_patterns_overlap(left: &str, right: &str) -> bool {
 /// semantics of `openshell_core::endpoint_path::EndpointPathPattern`: an empty
 /// path, `**`, or `/**` matches everything; `<prefix>/**` matches the literal
 /// prefix and its descendants; other paths are globs that also match their own
-/// source text.
+/// source text. A selector that cannot be modeled is treated as overlapping.
 fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
-    let literal = |text: &str| text.chars().map(GlobToken::Literal).collect::<Vec<_>>();
-    let languages = |pattern: &str| -> Option<Vec<Vec<GlobToken>>> {
-        if pattern.is_empty() || pattern == "**" || pattern == "/**" {
-            return None;
+    // An exact path selects one request path, so the runtime matcher answers
+    // the question directly.
+    for (exact, other) in [(left, right), (right, left)] {
+        if !exact.is_empty() && !exact.contains(['*', '?', '[']) {
+            return EndpointPathPattern::new(other).matches(exact);
         }
-        if let Some(prefix) = pattern.strip_suffix("/**") {
-            let mut descendants = literal(prefix);
-            descendants.push(GlobToken::Literal('/'));
-            descendants.push(GlobToken::Star {
-                crosses_delimiter: true,
-            });
-            return Some(vec![literal(prefix), descendants]);
-        }
-        let mut languages = vec![literal(pattern)];
-        languages.extend(tokenize_runtime_path_glob(pattern));
-        Some(languages)
-    };
-    let (Some(left), Some(right)) = (languages(left), languages(right)) else {
+    }
+    let (Some(left), Some(right)) = (
+        credential_path_languages(left),
+        credential_path_languages(right),
+    ) else {
         return true;
     };
     left.iter().any(|left| {
@@ -544,6 +546,72 @@ fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
             .iter()
             .any(|right| token_languages_overlap(left, right, '/'))
     })
+}
+
+/// Token sequences whose union is the request paths a credential binding path
+/// selects, or `None` when the selector matches everything or cannot be
+/// modeled.
+fn credential_path_languages(pattern: &str) -> Option<Vec<Vec<GlobToken>>> {
+    const MAX_RECURSIVE_COMPONENTS: usize = 6;
+    let literal = |text: &str| text.chars().map(GlobToken::Literal).collect::<Vec<_>>();
+    if pattern.is_empty() || pattern == "**" || pattern == "/**" {
+        return None;
+    }
+    if let Some(prefix) = pattern.strip_suffix("/**") {
+        let mut descendants = literal(prefix);
+        descendants.push(GlobToken::Literal('/'));
+        descendants.push(GlobToken::Star {
+            crosses_delimiter: true,
+        });
+        return Some(vec![literal(prefix), descendants]);
+    }
+
+    // A `**/` component matches zero or more whole components, so it is
+    // either absent or any text ending in `/`. Expand each occurrence.
+    let mut pieces = vec![String::new()];
+    let mut rest = pattern;
+    while let Some(index) = rest.find("**/") {
+        let aligned = index == 0 || rest[..index].ends_with('/');
+        let (before, after) = rest.split_at(index + 3);
+        pieces.last_mut()?.push_str(&before[..index]);
+        if aligned {
+            pieces.push(String::new());
+        } else {
+            pieces.last_mut()?.push_str("**/");
+        }
+        rest = after;
+    }
+    pieces.last_mut()?.push_str(rest);
+    if pieces.len() - 1 > MAX_RECURSIVE_COMPONENTS {
+        return None;
+    }
+    let pieces = pieces
+        .iter()
+        .map(|piece| tokenize_runtime_path_glob(piece))
+        .collect::<Option<Vec<_>>>()?;
+
+    let mut languages = vec![Vec::new()];
+    for (index, piece) in pieces.into_iter().enumerate() {
+        if index > 0 {
+            let mut expanded = Vec::with_capacity(languages.len() * 2);
+            for language in languages {
+                let mut components = language.clone();
+                components.push(GlobToken::Star {
+                    crosses_delimiter: true,
+                });
+                components.push(GlobToken::Literal('/'));
+                expanded.push(language);
+                expanded.push(components);
+            }
+            languages = expanded;
+        }
+        for language in &mut languages {
+            language.extend(piece.iter().cloned());
+        }
+    }
+    // The runtime also matches a selector's own text exactly.
+    languages.push(literal(pattern));
+    Some(languages)
 }
 
 /// Match the runtime route-selection rank used by `L7EndpointConfig`.
@@ -1144,6 +1212,15 @@ mod tests {
                 bound("api.example.com", "/v*", None),
                 bound("api.example.com", "/v1/users", Some("x-api-key")),
             ),
+            // A character class whose first member is `]` still contains `a`.
+            (
+                bound("api.example.com", "/docs/[]a]", None),
+                bound("api.example.com", "/docs/a", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/a/**/b", None),
+                bound("api.example.com", "/a/x/y/b", Some("x-api-key")),
+            ),
         ] {
             let ambiguities = find_endpoint_ambiguities(&policy_with(left, right));
             assert_eq!(ambiguities.len(), 1);
@@ -1185,6 +1262,15 @@ mod tests {
             (
                 bound("api?.example.com", "", None),
                 bound("api12.example.com", "", Some("x-api-key")),
+            ),
+            // `**/` matches whole components, so it cannot match `x` in `xb`.
+            (
+                bound("api.example.com", "/a/**/b", None),
+                bound("api.example.com", "/a/xb", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/a/**/b", None),
+                bound("api.example.com", "/a/*c", Some("x-api-key")),
             ),
         ] {
             assert!(find_endpoint_ambiguities(&policy_with(left, right)).is_empty());
@@ -1243,6 +1329,12 @@ mod tests {
             "/v[0-9]/users",
             "/v1/*",
             "/**/admin",
+            "/a/**/b",
+            "/a/xb",
+            "/a/*b",
+            "/docs/[]a]",
+            "/docs/a",
+            "/docs/[!a]",
         ];
         let path_samples = [
             "/v1",
@@ -1253,6 +1345,14 @@ mod tests {
             "/v10",
             "/v1/admin",
             "/x/admin",
+            "/admin",
+            "/a/b",
+            "/a/xb",
+            "/a/x/b",
+            "/a/x/y/b",
+            "/docs/a",
+            "/docs/]",
+            "/docs/b",
         ];
         for left in paths {
             for right in paths {
@@ -1266,6 +1366,14 @@ mod tests {
                 {
                     assert!(
                         credential_path_patterns_overlap(left, right),
+                        "{left} / {right}"
+                    );
+                }
+                // An exact selector is answered by the runtime matcher itself.
+                if !left.is_empty() && !left.contains(['*', '?', '[']) {
+                    assert_eq!(
+                        credential_path_patterns_overlap(left, right),
+                        r.matches(left),
                         "{left} / {right}"
                     );
                 }

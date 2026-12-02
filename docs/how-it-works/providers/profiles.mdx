@@ -202,9 +202,11 @@ network_policies:
 that style uses. Fields for other styles are rejected. Unlike a profile
 placement, a binding placement also fixes the header value form: `bearer`
 accepts only `Bearer <placeholder>`, `header` only the bare placeholder, and
-`basic` only an `Authorization: Basic` value. Without `placement`, the endpoint
-uses each credential's profile placement. The placement applies to every static
-credential the provider supplies at that endpoint.
+`basic` only an `Authorization: Basic` value. A binding placement also
+excludes request-body and WebSocket rewriting and trusted AWS signing for that
+credential, even when the endpoint enables them. Without `placement`, the
+endpoint uses each credential's profile placement. The placement applies to
+every static credential the provider supplies at that endpoint.
 
 Bindings of one provider whose host, port, and path can match the same request
 must use the same placement; OpenShell rejects the policy update otherwise. A
@@ -212,8 +214,11 @@ must use the same placement; OpenShell rejects the policy update otherwise. A
 
 Upgrade every gateway replica before using `placement`. An older gateway drops
 the field and applies the profile placement, so the CLI refuses to submit such a
-policy to a gateway that does not advertise support. Supervisors that do not
-enforce binding placement do not receive the policy or the affected credentials.
+policy to a gateway that does not advertise support. A supervisor that does not
+enforce binding placement receives the policy as not admitted and applies the
+gateway's policy validation failure mode: `fail_closed` blocks the sandbox's
+network access, and `retain_last_valid` keeps its last valid policy and
+credentials until the supervisor is upgraded.
 
 For AWS endpoints, the binding and signing fields have separate jobs.
 `credential_binding.provider` selects the provider instance that supplies
