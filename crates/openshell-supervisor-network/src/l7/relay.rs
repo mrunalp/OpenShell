@@ -6060,6 +6060,111 @@ mod tests {
         assert!(!sent.contains("synthetic-signing-secret"));
     }
 
+    /// Relay one AWS-signed request where `placed` keys carry an explicit binding
+    /// placement, returning what the upstream received or the relay error.
+    async fn relay_sigv4_with_placed_keys(placed: &[&str]) -> Result<String, String> {
+        let values = TestHashMap::from([
+            ("AWS_ACCESS_KEY_ID".into(), "synthetic-access-key".into()),
+            (
+                "AWS_SECRET_ACCESS_KEY".into(),
+                "synthetic-signing-secret".into(),
+            ),
+            ("AWS_SESSION_TOKEN".into(), "synthetic-session-token".into()),
+        ]);
+        let bindings = values
+            .keys()
+            .map(|key: &String| {
+                let mut binding = endpoint_binding(&format!("aws:{key}"));
+                if placed.contains(&key.as_str()) {
+                    binding.endpoints[0].placement =
+                        Some(openshell_core::proto::NetworkCredentialPlacement {
+                            auth_style: "header".to_string(),
+                            header_name: "x-other-token".to_string(),
+                            ..Default::default()
+                        });
+                }
+                (key.clone(), binding)
+            })
+            .collect();
+        let state = ProviderCredentialState::from_bound_environment(
+            1,
+            values,
+            TestHashMap::new(),
+            TestHashMap::new(),
+            bindings,
+            Vec::new(),
+        )
+        .unwrap();
+        let resolver = state
+            .resolver_for_endpoint("allowed.example.test", 443, "/allowed/api")
+            .unwrap();
+        let request = crate::l7::rest::request_from_buffered_http(
+            "GET",
+            "/allowed/api",
+            "/allowed/api",
+            b"GET /allowed/api HTTP/1.1\r\nHost: allowed.example.test\r\n\r\n".to_vec(),
+        )
+        .unwrap();
+        let (mut _app, mut client) = tokio::io::duplex(8192);
+        let (mut upstream, mut service) = tokio::io::duplex(8192);
+        let service_task = tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            let mut byte = [0];
+            while service.read_exact(&mut byte).await.is_ok() {
+                bytes.push(byte[0]);
+                if bytes.ends_with(b"\r\n\r\n") {
+                    service
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+            String::from_utf8(bytes).unwrap()
+        });
+        let result = crate::l7::rest::relay_http_request_with_options_guarded(
+            &request,
+            &mut client,
+            &mut upstream,
+            crate::l7::rest::RelayRequestOptions {
+                resolver: Some(&resolver),
+                credential_signing: crate::l7::CredentialSigning::SigV4NoBody,
+                signing_service: "execute-api",
+                signing_region: "us-west-2",
+                host: "allowed.example.test",
+                port: 443,
+                ..Default::default()
+            },
+        )
+        .await;
+        drop(upstream);
+        let sent = service_task.await.unwrap();
+        result.map(|_| sent).map_err(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn sigv4_ignores_an_explicitly_placed_optional_session_token() {
+        let sent = relay_sigv4_with_placed_keys(&["AWS_SESSION_TOKEN"])
+            .await
+            .expect("long-lived key pair still signs");
+        assert!(sent.contains("AWS4-HMAC-SHA256"), "{sent}");
+        assert!(sent.contains("synthetic-access-key"));
+        assert!(!sent.contains("synthetic-session-token"));
+    }
+
+    #[tokio::test]
+    async fn sigv4_fails_when_a_required_key_is_explicitly_placed() {
+        for key in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
+            let error = relay_sigv4_with_placed_keys(&[key])
+                .await
+                .expect_err("a required signing key must not come from an explicit placement");
+            assert!(
+                error.contains("AWS credentials not found"),
+                "{key}: {error}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn header_endpoint_mismatch_traces_refusal_without_failing_request_root() {
         use crate::test_support::request_tracing::{RequestTracing, span_attribute};

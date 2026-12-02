@@ -535,6 +535,12 @@ fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
             return EndpointPathPattern::new(other).matches(exact);
         }
     }
+    // Every path a selector matches starts with its literal prefix and, for a
+    // glob, ends with its literal suffix. Disagreeing literals prove the
+    // selectors disjoint even when the rest cannot be modeled.
+    if !credential_path_literals_compatible(left, right) {
+        return false;
+    }
     let (Some(left), Some(right)) = (
         credential_path_languages(left),
         credential_path_languages(right),
@@ -546,6 +552,35 @@ fn credential_path_patterns_overlap(left: &str, right: &str) -> bool {
             .iter()
             .any(|right| token_languages_overlap(left, right, '/'))
     })
+}
+
+/// Whether two credential binding paths can share a request path as far as
+/// their mandatory literal prefixes and suffixes are concerned.
+fn credential_path_literals_compatible(left: &str, right: &str) -> bool {
+    let universal = |pattern: &str| pattern.is_empty() || pattern == "**" || pattern == "/**";
+    if universal(left) || universal(right) {
+        return true;
+    }
+    // Text before the first metacharacter is literal in the glob, in a
+    // subtree prefix, and in the selector's own source text.
+    let prefix = |pattern: &str| {
+        let end = pattern.find(['*', '?', '[']).unwrap_or(pattern.len());
+        pattern[..end].to_string()
+    };
+    // A subtree matches any descendant, so only globs have a fixed suffix.
+    // Text after the last `*`, `?`, or `]` is literal; stopping at a literal
+    // `]` only shortens the suffix.
+    let suffix = |pattern: &str| {
+        if pattern.ends_with("/**") {
+            return String::new();
+        }
+        let start = pattern.rfind(['*', '?', ']']).map_or(0, |index| index + 1);
+        pattern[start..].to_string()
+    };
+    let (left_prefix, right_prefix) = (prefix(left), prefix(right));
+    let (left_suffix, right_suffix) = (suffix(left), suffix(right));
+    (left_prefix.starts_with(&right_prefix) || right_prefix.starts_with(&left_prefix))
+        && (left_suffix.ends_with(&right_suffix) || right_suffix.ends_with(&left_suffix))
 }
 
 /// Token sequences whose union is the request paths a credential binding path
@@ -1263,6 +1298,20 @@ mod tests {
                 bound("api?.example.com", "", None),
                 bound("api12.example.com", "", Some("x-api-key")),
             ),
+            // Literal first components prove these disjoint even though the
+            // rest of each selector cannot be modeled.
+            (
+                bound("api.example.com", "/alpha/[]a]", None),
+                bound("api.example.com", "/beta/*", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/alpha/**/**/**/**/**/**/**/item", None),
+                bound("api.example.com", "/beta/*", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "/v1/*.json", None),
+                bound("api.example.com", "/v1/*.yaml", Some("x-api-key")),
+            ),
             // `**/` matches whole components, so it cannot match `x` in `xb`.
             (
                 bound("api.example.com", "/a/**/b", None),
@@ -1335,6 +1384,12 @@ mod tests {
             "/docs/[]a]",
             "/docs/a",
             "/docs/[!a]",
+            "/alpha/[]a]",
+            "/beta/*",
+            "/alpha/**/**/**/**/**/**/**/item",
+            "/v1/*.json",
+            "/v1/*.yaml",
+            "/v*/**",
         ];
         let path_samples = [
             "/v1",
@@ -1353,6 +1408,13 @@ mod tests {
             "/docs/a",
             "/docs/]",
             "/docs/b",
+            "/alpha/a",
+            "/alpha/x/y/item",
+            "/alpha/item",
+            "/beta/x",
+            "/v1/a.json",
+            "/v1/a.yaml",
+            "/v*/x",
         ];
         for left in paths {
             for right in paths {

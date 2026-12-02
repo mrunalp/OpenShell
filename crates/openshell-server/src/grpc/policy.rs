@@ -5403,6 +5403,18 @@ pub(super) async fn handle_report_sandbox_configuration(
             .map_err(Status::internal)?;
         }
     }
+    // A supervisor reports the same rejection on every poll while the
+    // desired generation stays unadmitted. Skip the write and the watcher
+    // notification when the report changes nothing.
+    let status = sandbox.status.as_ref();
+    if reported == ConfigurationAdmissionState::Rejected
+        && status.and_then(|status| status.configuration_admission.as_ref()) == Some(&admission)
+        && status.and_then(|status| status.provisioning.as_ref()) == provisioning.as_ref()
+    {
+        return Ok(Response::new(
+            openshell_core::proto::ReportSandboxConfigurationResponse {},
+        ));
+    }
     let updated = state
         .store
         .update_message_cas::<Sandbox, _>(&sandbox_id, expected_version, |sandbox| {
@@ -15547,6 +15559,7 @@ mod tests {
         .unwrap()
         .into_inner();
         assert!(config.configuration_admitted);
+        let accepted_instance_id = instance_id.clone();
         let accepted = SandboxConfigurationAdmission {
             instance_id,
             state: Admission::Accepted.into(),
@@ -15587,6 +15600,37 @@ mod tests {
             legacy_config.provider_env_revision,
             config.provider_env_revision
         );
+
+        // The legacy supervisor reports the same rejection on each poll. Only
+        // the first report changes the sandbox record.
+        let rejection = SandboxConfigurationAdmission {
+            instance_id: accepted_instance_id,
+            state: Admission::Rejected.into(),
+            policy_version: legacy_config.version,
+            policy_hash: legacy_config.policy_hash.clone(),
+            config_revision: legacy_config.config_revision,
+            provider_env_revision: legacy_config.provider_env_revision,
+            error: "runtime detail".to_string(),
+        };
+        let resource_version = || async {
+            state
+                .store
+                .get_message::<Sandbox>(sandbox_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .metadata
+                .unwrap()
+                .resource_version
+        };
+        handle_report_sandbox_configuration(&state, report(rejection.clone()))
+            .await
+            .unwrap();
+        let after_first = resource_version().await;
+        handle_report_sandbox_configuration(&state, report(rejection))
+            .await
+            .unwrap();
+        assert_eq!(resource_version().await, after_first);
     }
 
     #[tokio::test]

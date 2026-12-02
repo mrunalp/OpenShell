@@ -900,12 +900,11 @@ impl SecretResolver {
             });
         }
         // Trusted transforms such as signing place the value themselves, which
-        // an explicit binding placement does not authorize.
+        // an explicit binding placement does not authorize. Such a key is not
+        // a signing input: an optional one is ignored, and a missing required
+        // one fails as unavailable at the caller.
         if self.explicit_placement_keys.contains(key) {
-            return Err(UnresolvedPlaceholderError {
-                location,
-                reason: UnresolvedPlaceholderReason::PlacementMismatch,
-            });
+            return Ok(None);
         }
         let placeholder = placeholder_for_env_key(key);
         let resolved = self

@@ -2271,11 +2271,12 @@ mod tests {
                 .unwrap_err()
                 .is_placement_mismatch()
         );
-        assert!(
+        assert_eq!(
             explicit
                 .resolve_current_env_key_checked("API_KEY", "sigv4")
-                .unwrap_err()
-                .is_placement_mismatch()
+                .unwrap(),
+            None,
+            "an explicitly placed key is not a signing input"
         );
 
         // Profile placement keeps honoring explicit endpoint rewrite policy.
