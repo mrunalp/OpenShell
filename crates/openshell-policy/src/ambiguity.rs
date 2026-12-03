@@ -575,7 +575,23 @@ fn credential_path_literals_compatible(left: &str, right: &str) -> bool {
             return String::new();
         }
         let start = pattern.rfind(['*', '?', ']']).map_or(0, |index| index + 1);
-        pattern[start..].to_string()
+        let suffix = &pattern[start..];
+        // A component-aligned `**/` consumes its own slash. At the end of a
+        // pattern it matches any remainder, and at the start it can match
+        // nothing, so that slash is not required in either position.
+        let before = &pattern[..start];
+        if let Some(head) = before.strip_suffix("**")
+            && (head.is_empty() || head.ends_with('/'))
+            && let Some(rest) = suffix.strip_prefix('/')
+        {
+            if rest.is_empty() {
+                return String::new();
+            }
+            if head.is_empty() {
+                return rest.to_string();
+            }
+        }
+        suffix.to_string()
     };
     let (left_prefix, right_prefix) = (prefix(left), prefix(right));
     let (left_suffix, right_suffix) = (suffix(left), suffix(right));
@@ -601,8 +617,9 @@ fn credential_path_languages(pattern: &str) -> Option<Vec<Vec<GlobToken>>> {
         return Some(vec![literal(prefix), descendants]);
     }
 
-    // A `**/` component matches zero or more whole components, so it is
-    // either absent or any text ending in `/`. Expand each occurrence.
+    // A component-aligned `**/` matches zero or more whole components, so it
+    // is either absent or any text ending in `/`; at the end of the pattern
+    // it matches any remainder. Expand each occurrence.
     let mut pieces = vec![String::new()];
     let mut rest = pattern;
     while let Some(index) = rest.find("**/") {
@@ -625,9 +642,17 @@ fn credential_path_languages(pattern: &str) -> Option<Vec<Vec<GlobToken>>> {
         .map(|piece| tokenize_runtime_path_glob(piece))
         .collect::<Option<Vec<_>>>()?;
 
+    let last = pieces.len() - 1;
     let mut languages = vec![Vec::new()];
     for (index, piece) in pieces.into_iter().enumerate() {
-        if index > 0 {
+        if index > 0 && index == last && piece.is_empty() {
+            // A trailing `**/` matches any remainder, with or without a slash.
+            for language in &mut languages {
+                language.push(GlobToken::Star {
+                    crosses_delimiter: true,
+                });
+            }
+        } else if index > 0 {
             let mut expanded = Vec::with_capacity(languages.len() * 2);
             for language in languages {
                 let mut components = language.clone();
@@ -1247,6 +1272,15 @@ mod tests {
                 bound("api.example.com", "/v*", None),
                 bound("api.example.com", "/v1/users", Some("x-api-key")),
             ),
+            // A trailing `**/` matches any remainder, so `/a/b` matches both.
+            (
+                bound("api.example.com", "/a/**/", None),
+                bound("api.example.com", "/a/*b", Some("x-api-key")),
+            ),
+            (
+                bound("api.example.com", "**/b", None),
+                bound("api.example.com", "/x/*b", Some("x-api-key")),
+            ),
             // A character class whose first member is `]` still contains `a`.
             (
                 bound("api.example.com", "/docs/[]a]", None),
@@ -1390,6 +1424,9 @@ mod tests {
             "/v1/*.json",
             "/v1/*.yaml",
             "/v*/**",
+            "/a/**/",
+            "**/b",
+            "/x/*b",
         ];
         let path_samples = [
             "/v1",
@@ -1415,6 +1452,11 @@ mod tests {
             "/v1/a.json",
             "/v1/a.yaml",
             "/v*/x",
+            "/a/",
+            "/a/x/",
+            "/x/b",
+            "b",
+            "/x/ab",
         ];
         for left in paths {
             for right in paths {
