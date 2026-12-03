@@ -28,6 +28,23 @@ Code constructing complete raw Rust message literals must add
 Exhaustive destructuring patterns must include `service_routes` or end with `..`.
 The curated SDK API is unchanged.
 
+## Credential binding placement migration
+
+Four raw messages gain fields for per-endpoint credential binding placement.
+These are additive protobuf wire changes; older peers ignore the new fields.
+
+| Message | New field | Value for existing behavior |
+|---|---|---|
+| `NetworkCredentialBinding` | `placement` | `None` |
+| `StaticCredentialEndpointBinding` | `placement` | `None` |
+| `GetSandboxProviderEnvironmentRequest` | `supports_static_credential_endpoint_placements` | `false` |
+| `HealthResponse` | `supported_policy_capabilities` | `Vec::new()` |
+
+Code constructing complete raw Rust literals of these messages, including mock
+gateways that build `HealthResponse`, must add the field or use
+`..Default::default()`. Exhaustive destructuring patterns must name the field or
+end with `..`. The curated SDK API is unchanged.
+
 ## Auth and refresh
 
 The curated surface drives OIDC refresh automatically: proactively before a
