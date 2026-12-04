@@ -339,6 +339,7 @@ impl OpenShell for TestOpenShell {
         }))
     }
 
+    #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.94")]
     async fn attach_sandbox_provider(
         &self,
         request: tonic::Request<AttachSandboxProviderRequest>,
@@ -413,6 +414,7 @@ impl OpenShell for TestOpenShell {
         }))
     }
 
+    #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.94")]
     async fn detach_sandbox_provider(
         &self,
         request: tonic::Request<DetachSandboxProviderRequest>,

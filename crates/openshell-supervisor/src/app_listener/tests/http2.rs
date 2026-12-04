@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use http_body_util::BodyExt as _;
 use hyper_util::rt::TokioExecutor;
 use tonic::codegen::{BoxFuture, BoxStream};
 

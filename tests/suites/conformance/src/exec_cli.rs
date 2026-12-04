@@ -47,7 +47,7 @@ async fn cli_exec_large_output_is_complete(cx: &mut Context) -> testkit::Result 
             bytes.len()
         );
         testkit::ensure!(
-            bytes.chunks_exact(2).all(|pair| pair == b"A\n"),
+            bytes.chunks(2).all(|pair| pair == b"A\n"),
             "exec {stream} differs from the `yes A` output"
         );
     }

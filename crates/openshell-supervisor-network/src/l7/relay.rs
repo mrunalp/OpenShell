@@ -1706,7 +1706,7 @@ where
         if !request_authority_matches_endpoint(&req, ctx) {
             reject_request_authority_mismatch(client, ctx, &req.action, Some(&correlation))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
 
@@ -1715,7 +1715,7 @@ where
             Err(error) => {
                 reject_credential_resolution(client, ctx, &req.action, &error, Some(&correlation))
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -1744,7 +1744,7 @@ where
                     ),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         };
         let observer = EndpointObserver::begin_captured(
@@ -1784,7 +1784,7 @@ where
                     Some(deny_context),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
         if deny_unsupported_upgrade_if_requested(
@@ -1796,7 +1796,7 @@ where
             Some(&correlation),
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         {
             return Ok(());
         }
@@ -1885,7 +1885,7 @@ where
                 }
                 reject_credential_resolution(client, ctx, &req.action, &error, Some(&correlation))
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -1902,7 +1902,7 @@ where
                 Some(&correlation),
             )
             .await
-            .map_err(&capture_error)?
+            .map_err(capture_error)?
             else {
                 return Ok(());
             };
@@ -1931,7 +1931,7 @@ where
                     Some(deny_context),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
 
@@ -1947,7 +1947,7 @@ where
                     "policy_evaluation_failed",
                     || evaluate_l7_request(&engine, ctx, &request_info),
                 )
-                .map_err(&capture_error)?
+                .map_err(capture_error)?
         };
         let allowed = decision.allowed;
 
@@ -1977,7 +1977,7 @@ where
         if allowed || (config.enforcement == EnforcementMode::Audit && !force_deny) {
             let chain = engine
                 .query_middleware_chain(&middleware_network_input(ctx))
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             let response_chain = chain.clone();
             let request_id = correlation.request_id();
             let websocket_chain = websocket_request.then(|| chain.clone());
@@ -2008,7 +2008,7 @@ where
                 Some(&correlation),
             )
             .await;
-            let middleware_result = middleware_result.map_err(&capture_error)?;
+            let middleware_result = middleware_result.map_err(capture_error)?;
             let (req, mut live_body) = match middleware_result {
                 MiddlewareApplyResult::Allowed(request) => (request, None),
                 MiddlewareApplyResult::Streamed { request, body } => (request, Some(body)),
@@ -2021,7 +2021,7 @@ where
                         Some(&correlation),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::Denied { denial, failure } => {
@@ -2054,7 +2054,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::AdmissionExhausted => {
@@ -2078,7 +2078,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
             };
@@ -2113,7 +2113,7 @@ where
                         );
                         write_bad_gateway_response(client, Some(correlation.request_id()))
                             .await
-                            .map_err(&capture_error)?;
+                            .map_err(capture_error)?;
                         return Ok(());
                     }
                 };
@@ -2141,7 +2141,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 preflight.session
@@ -2190,7 +2190,7 @@ where
                 outcome_result,
             )
             .await
-            .map_err(&capture_error)?;
+            .map_err(capture_error)?;
             drop(live_body);
             drop(validate);
             match outcome {
@@ -2273,7 +2273,7 @@ where
                     Some(deny_context),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
     }
@@ -2745,7 +2745,7 @@ where
         if !request_authority_matches_endpoint(&req, ctx) {
             reject_request_authority_mismatch(client, ctx, &req.action, Some(&correlation))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
         if deny_unsupported_upgrade_if_requested(
@@ -2757,7 +2757,7 @@ where
             Some(&correlation),
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         {
             return Ok(());
         }
@@ -2773,7 +2773,7 @@ where
             Err(error) => {
                 reject_credential_resolution(client, ctx, &req.action, &error, Some(&correlation))
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -2802,7 +2802,7 @@ where
                     ),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
 
@@ -2814,7 +2814,7 @@ where
                 "policy_evaluation_failed",
                 || evaluate_l7_request(engine, ctx, &request_info),
             )
-            .map_err(&capture_error)?;
+            .map_err(capture_error)?;
         let L7Decision {
             allowed,
             ref reason,
@@ -2882,7 +2882,7 @@ where
         if allowed || config.enforcement == EnforcementMode::Audit {
             let chain = engine
                 .query_middleware_chain(&middleware_network_input(ctx))
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             let response_chain = chain.clone();
             let request_id = correlation.request_id();
             let websocket_chain = websocket_request.then(|| chain.clone());
@@ -2902,7 +2902,7 @@ where
                 Some(&correlation),
             )
             .await;
-            let middleware_result = middleware_result.map_err(&capture_error)?;
+            let middleware_result = middleware_result.map_err(capture_error)?;
             let (req, mut live_body) = match middleware_result {
                 MiddlewareApplyResult::Allowed(request) => (request, None),
                 MiddlewareApplyResult::Streamed { request, body } => (request, Some(body)),
@@ -2915,7 +2915,7 @@ where
                         Some(&correlation),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::Denied { denial, failure } => {
@@ -2945,7 +2945,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::AdmissionExhausted => {
@@ -2969,7 +2969,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
             };
@@ -3004,7 +3004,7 @@ where
                         );
                         write_bad_gateway_response(client, Some(correlation.request_id()))
                             .await
-                            .map_err(&capture_error)?;
+                            .map_err(capture_error)?;
                         return Ok(());
                     }
                 };
@@ -3032,7 +3032,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 preflight.session
@@ -3081,7 +3081,7 @@ where
                 outcome_result,
             )
             .await
-            .map_err(&capture_error)?;
+            .map_err(capture_error)?;
             match outcome {
                 RelayOutcome::Reusable => {
                     if let Some(session) = middleware_session.take() {
@@ -3149,7 +3149,7 @@ where
                     ),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
     }
@@ -3332,7 +3332,7 @@ where
             }
             reject_request_authority_mismatch(client, ctx, &req.action, Some(&correlation))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
         if deny_unsupported_upgrade_if_requested(
@@ -3344,7 +3344,7 @@ where
             Some(&correlation),
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         {
             return Ok(());
         }
@@ -3360,7 +3360,7 @@ where
                 }
                 reject_credential_resolution(client, ctx, &req.action, &error, Some(&correlation))
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -3376,7 +3376,7 @@ where
             Some(&correlation),
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         else {
             return Ok(());
         };
@@ -3408,7 +3408,7 @@ where
                         )
                     },
                 )
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             (evaluation.decision, evaluation.log_info)
         };
         let L7Decision {
@@ -3469,7 +3469,7 @@ where
         if allowed || (config.enforcement == EnforcementMode::Audit && !force_deny) {
             let chain = engine
                 .query_middleware_chain(&middleware_network_input(ctx))
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             let response_chain = chain.clone();
             let request_id = correlation.request_id();
             // Policy admitted the original body above; re-check the body
@@ -3490,7 +3490,7 @@ where
                 Some(&correlation),
             )
             .await
-            .map_err(&capture_error)?;
+            .map_err(capture_error)?;
             let req = match middleware_result {
                 MiddlewareApplyResult::Allowed(request) => request,
                 MiddlewareApplyResult::Streamed { .. } => {
@@ -3509,7 +3509,7 @@ where
                         Some(&correlation),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::Denied { denial, failure } => {
@@ -3542,7 +3542,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::AdmissionExhausted => {
@@ -3566,7 +3566,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
             };
@@ -3589,7 +3589,7 @@ where
                 },
             )
             .await
-            .map_err(&capture_error)?
+            .map_err(capture_error)?
             else {
                 return Ok(());
             };
@@ -3626,7 +3626,7 @@ where
                     ),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
     }
@@ -3705,7 +3705,7 @@ where
         if !request_authority_matches_endpoint(&req, ctx) {
             reject_request_authority_mismatch(client, ctx, &req.action, Some(&correlation))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
         if deny_unsupported_upgrade_if_requested(
@@ -3717,7 +3717,7 @@ where
             Some(&correlation),
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         {
             return Ok(());
         }
@@ -3754,7 +3754,7 @@ where
         if !request_authority_matches_endpoint(&req, ctx) {
             reject_request_authority_mismatch(client, ctx, &req.action, Some(&correlation))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
 
@@ -3767,7 +3767,7 @@ where
             Err(error) => {
                 reject_credential_resolution(client, ctx, &req.action, &error, Some(&correlation))
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -3796,7 +3796,7 @@ where
                     "policy_evaluation_failed",
                     || evaluate_l7_request(engine, ctx, &request_info),
                 )
-                .map_err(&capture_error)?
+                .map_err(capture_error)?
         };
         let L7Decision {
             allowed,
@@ -3851,7 +3851,7 @@ where
         if allowed || (config.enforcement == EnforcementMode::Audit && !force_deny) {
             let chain = engine
                 .query_middleware_chain(&middleware_network_input(ctx))
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             let response_chain = chain.clone();
             let request_id = correlation.request_id();
             // Policy admitted the original body above; re-check the body
@@ -3872,7 +3872,7 @@ where
                 Some(&correlation),
             )
             .await
-            .map_err(&capture_error)?;
+            .map_err(capture_error)?;
             let req = match middleware_result {
                 MiddlewareApplyResult::Allowed(request) => request,
                 MiddlewareApplyResult::Streamed { .. } => {
@@ -3891,7 +3891,7 @@ where
                         Some(&correlation),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::Denied { denial, failure } => {
@@ -3921,7 +3921,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::AdmissionExhausted => {
@@ -3945,7 +3945,7 @@ where
                         Some(correlation.request_id()),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
             };
@@ -3968,7 +3968,7 @@ where
                 },
             )
             .await
-            .map_err(&capture_error)?
+            .map_err(capture_error)?
             else {
                 return Ok(());
             };
@@ -4014,7 +4014,7 @@ where
                     ),
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
     }
@@ -4643,7 +4643,7 @@ where
         if !request_authority_matches_endpoint(&req, ctx) {
             reject_request_authority_mismatch(client, ctx, &req.action, receipt)
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         }
         if close_if_stale(generation_guard, ctx) {
@@ -4671,7 +4671,7 @@ where
             Err(error) => {
                 reject_credential_resolution(client, ctx, &req.action, &error, receipt)
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                 return Ok(());
             }
         };
@@ -4704,7 +4704,7 @@ where
         let req = if let Some(selection) = middleware_selection {
             // Stop if the tunnel's policy is stale or, for a live selection,
             // the middleware changed between the selection and the check.
-            let Some((chain, runner)) = selection.map_err(&capture_error)? else {
+            let Some((chain, runner)) = selection.map_err(capture_error)? else {
                 return Ok(());
             };
             let exchange = crate::l7::middleware::HttpMiddlewareExchange::new(
@@ -4725,7 +4725,7 @@ where
                     receipt,
                 )
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             let request = match result {
                 MiddlewareApplyResult::Allowed(request) => request,
                 MiddlewareApplyResult::Streamed { request, body } => {
@@ -4741,7 +4741,7 @@ where
                         receipt,
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::Denied { denial, failure } => {
@@ -4771,7 +4771,7 @@ where
                         receipt.map(RequestCorrelation::request_id),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
                 MiddlewareApplyResult::AdmissionExhausted => {
@@ -4795,7 +4795,7 @@ where
                         receipt.map(RequestCorrelation::request_id),
                     )
                     .await
-                    .map_err(&capture_error)?;
+                    .map_err(capture_error)?;
                     return Ok(());
                 }
             };
@@ -4833,7 +4833,7 @@ where
             // The sandbox-level grant record does not require an MCP endpoint identity.
             write_bad_gateway_response(client, Some(&request_id))
                 .await
-                .map_err(&capture_error)?;
+                .map_err(capture_error)?;
             return Ok(());
         };
         let ctx = &grant_ctx;
@@ -4870,7 +4870,7 @@ where
             },
         )
         .await
-        .map_err(&capture_error)?
+        .map_err(capture_error)?
         else {
             return Ok(());
         };

@@ -708,6 +708,7 @@ mod tests {
     }
 
     impl LogExporter for RecordingExporter {
+        #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.94")]
         fn export(&self, batch: LogBatch<'_>) -> impl Future<Output = OTelSdkResult> + Send {
             self.attempts.fetch_add(1, Ordering::SeqCst);
             if self

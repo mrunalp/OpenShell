@@ -373,6 +373,10 @@ impl EndpointObservationSender {
     /// # Errors
     ///
     /// Returns the reset command when the sandbox tracker has stopped.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the error returns the unsent command so callers can recover it"
+    )]
     pub async fn reset(
         &self,
         config_version: EndpointConfigVersion,

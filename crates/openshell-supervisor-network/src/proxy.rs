@@ -1049,8 +1049,7 @@ pub(crate) async fn stage_transparent_open_for_test(
             destination.port(),
             std::time::Instant::now(),
         )
-        .ok()
-        .is_some_and(|mapping| {
+        .is_ok_and(|mapping| {
             !mapping.record.is_observation()
                 && mapping.record.normalized_name.as_str() == egress.intent.destination.host
         });
@@ -7071,11 +7070,12 @@ async fn handle_forward_proxy_inner(
     // asynchronous admission step. Holding an endpoint-scoped resolver across
     // middleware or token-grant awaits would let a revoked generation reach
     // the upstream.
-    let credential_stage = CredentialStage::open(Some(&correlation).filter(|_| {
-        l7_ctx.provider_credentials.is_some()
+    let credential_stage = CredentialStage::open(
+        (l7_ctx.provider_credentials.is_some()
             || l7_ctx.secret_resolver.is_some()
-            || secrets::contains_reserved_credential_marker_bytes(&forward_request_bytes)
-    }));
+            || secrets::contains_reserved_credential_marker_bytes(&forward_request_bytes))
+        .then_some(&correlation),
+    );
     let endpoint_credentials = credential_stage.in_scope(|| {
         if forward_l7_reeval.is_some() {
             ForwardEndpointCredentials {

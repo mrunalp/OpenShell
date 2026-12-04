@@ -8952,7 +8952,7 @@ mod tests {
         .await
         .expect("the first batch must be ingested");
 
-        let record_reads: Vec<_> = traced
+        let record_reads = traced
             .wait_for_spans(|spans| {
                 spans.iter().any(|span| {
                     span.name == "store.get"
@@ -8966,10 +8966,9 @@ mod tests {
                 span.name == "store.get"
                     && test_exporter::attribute(span, "object.id").as_deref() == Some(sandbox_id)
             })
-            .collect();
+            .count();
         assert_eq!(
-            record_reads.len(),
-            1,
+            record_reads, 1,
             "a validated batch must read the sandbox record once, not twice: the \
              scope check proves existence, so only the recheck-cadence seed prevents \
              a duplicate read per open stream"
