@@ -532,6 +532,9 @@ provenance = "github-attestations"
 version = "1.99.1"
 backend = "core:rust"
 
+[tools.rust.options]
+components = "rust-analyzer,rust-src,rustfmt"
+
 [[tools.skaffold]]
 version = "2.20.0"
 backend = "aqua:GoogleContainerTools/skaffold"
