@@ -546,11 +546,10 @@ impl OpenShell for TestOpenShell {
         self.state
             .ssh_session_requests
             .fetch_add(1, Ordering::SeqCst);
-        #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.94")]
         if self
             .state
             .ssh_session_failures_remaining
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                 remaining.checked_sub(1)
             })
             .is_ok()

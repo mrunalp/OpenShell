@@ -227,10 +227,9 @@ mod linux {
         }
     }
 
-    #[allow(deprecated, reason = "try_update requires Rust 1.95; MSRV is 1.94")]
     fn acquire_control_connection_slot(active: &Arc<AtomicUsize>) -> Option<ControlConnectionSlot> {
         active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < MAX_CONTROL_CONNECTIONS).then_some(current + 1)
             })
             .ok()
