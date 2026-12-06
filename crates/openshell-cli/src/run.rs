@@ -35,8 +35,8 @@ pub use crate::commands::provider::{
 };
 pub use crate::commands::provider_readiness::{ProviderWaitOptions, sandbox_provider_status};
 pub use crate::commands::secret::{
-    SecretCreateInput, SecretUpdateInput, SecretValueSource, secret_create, secret_delete,
-    secret_get, secret_list, secret_update,
+    SecretCreateInput, SecretEndpointsInput, SecretUpdateInput, SecretValueSource, secret_create,
+    secret_delete, secret_get, secret_list, secret_update, secret_update_endpoints,
 };
 
 use crate::color::Colorize;

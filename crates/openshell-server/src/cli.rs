@@ -398,6 +398,10 @@ struct RunArgs {
     /// Allow `RevealSecret` to return workspace secret values to mTLS operators.
     #[arg(long, env = "OPENSHELL_ENABLE_SECRET_REVEAL", default_value_t = false, action = ArgAction::Set)]
     enable_secret_reveal: bool,
+
+    /// Allow `SetSecretRefreshUse` to change workspace secret token endpoints for mTLS operators.
+    #[arg(long, env = "OPENSHELL_ENABLE_SECRET_ENDPOINT_UPDATES", default_value_t = false, action = ArgAction::Set)]
+    enable_secret_endpoint_updates: bool,
 }
 
 pub fn command() -> Command {
@@ -779,6 +783,7 @@ fn assemble_server_config(
     config.enable_sandbox_updates = args.enable_sandbox_updates;
     config.workspace_secrets.enabled = args.enable_workspace_secrets;
     config.workspace_secrets.reveal_enabled = args.enable_secret_reveal;
+    config.workspace_secrets.endpoint_updates_enabled = args.enable_secret_endpoint_updates;
 
     config.supervisor_app_listener = file
         .as_ref()
@@ -1968,6 +1973,11 @@ fn merge_file_into_args(args: &mut RunArgs, file: &GatewayFileSection, matches: 
         && arg_defaulted(matches, "enable_secret_reveal")
     {
         args.enable_secret_reveal = enabled;
+    }
+    if let Some(enabled) = file.enable_secret_endpoint_updates
+        && arg_defaulted(matches, "enable_secret_endpoint_updates")
+    {
+        args.enable_secret_endpoint_updates = enabled;
     }
     if let Some(mtls_auth) = &file.mtls_auth
         && arg_defaulted(matches, "enable_mtls_auth")

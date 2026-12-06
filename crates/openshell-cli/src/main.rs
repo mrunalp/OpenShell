@@ -2683,8 +2683,9 @@ enum SecretCommands {
         #[arg(long = "value-file", value_name = "PATH")]
         value_file: Option<PathBuf>,
 
-        /// Token endpoint provider refresh may send the value to. Repeatable;
-        /// cannot be changed after creation. Omit for a reveal-only secret.
+        /// Token endpoint provider refresh may send the value to. Repeatable.
+        /// Omit for a reveal-only secret. Change later with
+        /// `secret update-endpoints`.
         #[arg(long = "allowed-endpoint", value_name = "URL")]
         allowed_endpoints: Vec<String>,
 
@@ -2723,6 +2724,33 @@ enum SecretCommands {
         /// Replace all labels (KEY=VALUE). Repeatable.
         #[arg(long = "label", value_name = "KEY=VALUE")]
         labels: Option<Vec<String>>,
+
+        /// Output format.
+        #[arg(short = 'o', long = "output", value_enum, default_value_t = OutputFormat::Table)]
+        output: OutputFormat,
+    },
+
+    /// Change the token endpoints a workspace secret may be sent to.
+    ///
+    /// Requires a gateway with `enable_secret_endpoint_updates` and an
+    /// operator mTLS certificate. The value is never read or re-sent.
+    #[command(help_template = LEAF_HELP_TEMPLATE, next_help_heading = "FLAGS")]
+    UpdateEndpoints {
+        /// Secret name.
+        name: String,
+
+        /// Token endpoint to allow. Repeatable.
+        #[arg(long = "add", value_name = "URL", conflicts_with = "clear")]
+        add: Vec<String>,
+
+        /// Allowed endpoint to remove, exactly as `secret get` shows it.
+        /// Repeatable.
+        #[arg(long = "remove", value_name = "URL", conflicts_with = "clear")]
+        remove: Vec<String>,
+
+        /// Remove every endpoint, making the secret reveal-only.
+        #[arg(long)]
+        clear: bool,
 
         /// Output format.
         #[arg(short = 'o', long = "output", value_enum, default_value_t = OutputFormat::Table)]
@@ -4538,6 +4566,27 @@ async fn run_async() -> Result<()> {
                             },
                             description: description.as_deref(),
                             labels: labels.as_deref(),
+                        },
+                        output.as_str(),
+                        &cli.workspace,
+                        &tls,
+                    )
+                    .await?;
+                }
+                SecretCommands::UpdateEndpoints {
+                    name,
+                    add,
+                    remove,
+                    clear,
+                    output,
+                } => {
+                    run::secret_update_endpoints(
+                        endpoint,
+                        run::SecretEndpointsInput {
+                            name: &name,
+                            add: &add,
+                            remove: &remove,
+                            clear,
                         },
                         output.as_str(),
                         &cli.workspace,
