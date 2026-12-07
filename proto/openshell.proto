@@ -549,6 +549,14 @@ service OpenShell {
     option (openshell.options.v1.authorization) = { auth_mode: "operator" audit: "read" };
   }
 
+  // Replace a workspace secret's allowed token endpoints without reading or
+  // rewriting its value. Disabled unless the gateway sets
+  // enable_secret_endpoint_updates. Only directly authenticated mTLS operators
+  // may call this method. Every call is audited.
+  rpc SetSecretRefreshUse(SetSecretRefreshUseRequest) returns (SecretResponse) {
+    option (openshell.options.v1.authorization) = { auth_mode: "operator" audit: "update" };
+  }
+
   // Get sandbox settings by id (called by users, and by supervisors at startup
   // and in their poll loop). A supervisor whose session pushes configuration
   // receives later updates over ConnectSupervisor and stops polling.
@@ -2947,7 +2955,7 @@ message Secret {
   openshell.datamodel.v1.ObjectMeta metadata = 1;
   string description = 2;
   // Present only when the value may be used as provider refresh material.
-  // Fixed at creation.
+  // Only SetSecretRefreshUse changes it after creation.
   SecretRefreshUse refresh_use = 3;
   // Last time the value was written.
   google.protobuf.Timestamp value_update_time = 4;
@@ -2955,9 +2963,10 @@ message Secret {
 
 // How a secret may be used as provider refresh material.
 message SecretRefreshUse {
-  // Token endpoints the value may be sent to during refresh. Required and
-  // non-empty: absolute https URLs, or http URLs for loopback hosts, compared
-  // exactly after normalization.
+  // Token endpoints the value may be sent to during refresh: absolute https
+  // URLs, or http URLs for loopback hosts, compared exactly after
+  // normalization. Non-empty on create; SetSecretRefreshUse accepts an empty
+  // list to clear it.
   repeated string allowed_endpoints = 1;
 }
 
@@ -2969,7 +2978,7 @@ message CreateSecretRequest {
   // Required and non-empty.
   string value = 4 [(openshell.options.v1.secret) = true];
   // Set to allow provider refresh to use the value. Omit for a reveal-only
-  // secret. Cannot be changed after creation.
+  // secret. Only SetSecretRefreshUse changes it after creation.
   SecretRefreshUse refresh_use = 5;
   map<string, string> labels = 6;
   // Optional nonzero UUID for durable at-most-once admission. Successful results
@@ -3053,6 +3062,24 @@ message RevealSecretResponse {
   string value = 1 [(openshell.options.v1.secret) = true];
   // Last time the value was written.
   google.protobuf.Timestamp value_update_time = 2;
+}
+
+message SetSecretRefreshUseRequest {
+  // Workspace scope. Only a named workspace selection is accepted.
+  openshell.datamodel.v1.WorkspaceSelector workspace_scope = 1;
+  string name = 2;
+  // Required. The secret's metadata.id, as GetSecret returns it. Rejects the
+  // edit if the secret was deleted and recreated under the same name.
+  string expected_id = 3;
+  // Required and nonzero. Rejects the edit unless it matches the current
+  // resource version.
+  uint64 expected_resource_version = 4;
+  // Required. Replaces the whole list. An empty list removes refresh use, so
+  // the secret becomes reveal-only. The value is never read or rewritten.
+  SecretRefreshUse refresh_use = 5;
+  // Optional nonzero UUID for durable at-most-once admission. Successful results
+  // can be replayed for 24 hours; see the API errors and retries reference.
+  string request_id = 6;
 }
 
 // Get sandbox provider environment request.

@@ -339,6 +339,8 @@ enable_sandbox_updates = false
 enable_workspace_secrets = false
 # Let mTLS operators read workspace secret values.
 enable_secret_reveal = false
+# Let mTLS operators change the token endpoints a workspace secret may reach.
+enable_secret_endpoint_updates = false
 
 # Connection ceiling for the gateway's database pool. Omit to use the backend
 # default: 10 for Postgres, 5 for on-disk SQLite.
@@ -794,10 +796,17 @@ flag attests that they are retired.
 
 Before rolling back to a release without workspace secrets:
 
-1. Set `enable_workspace_secrets = false`.
+1. Set `enable_workspace_secrets = false` and
+   `enable_secret_endpoint_updates = false`.
 2. For each row of `openshell provider refresh status` with a value in the
-   `MATERIAL_SECRETS` column, run `openshell provider refresh inline-secrets`
-   for that provider and credential key. Retry it if a mint is in progress.
+   `MATERIAL_SECRETS` column, run `openshell provider refresh rotate` for that
+   provider and credential key. Run `openshell provider refresh inline-secrets`
+   for it only after the rotation succeeds: only a successful mint shows that
+   every referenced secret still allows the grant's endpoint, which the older
+   gateway does not check. If the rotation fails and you cannot fix the cause,
+   delete the grant with `openshell provider refresh delete`. Inlining also
+   refuses a grant whose endpoint a referenced secret no longer allows. Retry a
+   command that fails because a mint is in progress.
 3. Run `openshell secret list` in each workspace and find every secret another
    service reads directly through `RevealSecret`. These include all secrets
    whose `REFRESH ENDPOINTS` column shows `reveal-only`, and any
@@ -806,17 +815,19 @@ Before rolling back to a release without workspace secrets:
    Move each value that is still needed to storage the target release
    supports, and confirm its readers no longer use `RevealSecret`.
 4. Delete every workspace secret.
-5. Remove `enable_workspace_secrets` and `enable_secret_reveal` from the gateway
-   configuration, including any Helm `gatewayConfig` values, and remove the
-   `--enable-workspace-secrets` and `--enable-secret-reveal` process flags and
-   their environment variables. Older gateways reject unknown configuration
+5. Remove `enable_workspace_secrets`, `enable_secret_reveal`, and
+   `enable_secret_endpoint_updates` from the gateway configuration, including
+   any Helm `gatewayConfig` values, and remove the
+   `--enable-workspace-secrets`, `--enable-secret-reveal`, and
+   `--enable-secret-endpoint-updates` process flags and their environment
+   variables. Older gateways reject unknown configuration
    keys even when they are set to `false`, so do this before starting the
    older release.
 
 After the downgrade, the older gateway mints copied values without the
 allowed-endpoint and redirect checks. It still sends them only to the token
-endpoint fixed when refresh was configured, but it follows redirects from that
-endpoint.
+endpoint fixed when refresh was configured, which step 2 confirmed is still
+allowed, but it follows redirects from that endpoint.
 
 `[openshell.gateway] enable_secret_reveal` defaults to `false`. When `true`,
 the `RevealSecret` RPC returns secret values to operators authenticated with
@@ -826,6 +837,24 @@ reveal command. Every reveal is audited.
 Enable it only for a control-plane service that performs its own OAuth
 authorization-code exchange. The equivalent flag and environment variable are
 `--enable-secret-reveal true` and `OPENSHELL_ENABLE_SECRET_REVEAL=true`.
+
+`[openshell.gateway] enable_secret_endpoint_updates` defaults to `false`. When
+`true`, operators authenticated with an operator mTLS certificate can replace
+the token endpoints a workspace secret may be sent to with
+`openshell secret update-endpoints`, without reading or re-uploading the value.
+It does not depend on `enable_secret_reveal`. No user identity can call it,
+whatever its roles or scopes, and every attempt is audited. Approving an
+endpoint lets provider refresh send the value there, so enable it only if you
+trust every operator certificate holder as you would for reveal. Removing an
+endpoint rejects new bindings to it, refuses to inline grants that use it, and
+stops the next mint that would call it;
+tokens already issued stay valid until they expire. An edit does not reach
+grants whose references were already copied with
+`openshell provider refresh inline-secrets`: they keep their own copy of the
+value and the endpoints allowed when they were inlined. To revoke one of them,
+delete or reconfigure the grant. The equivalent flag and
+environment variable are `--enable-secret-endpoint-updates true` and
+`OPENSHELL_ENABLE_SECRET_ENDPOINT_UPDATES=true`.
 
 ## Azure PostgreSQL workload identity
 

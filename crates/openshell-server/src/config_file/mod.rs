@@ -181,6 +181,9 @@ pub struct GatewayFileSection {
     /// Allow control-plane callers to read workspace secret values.
     #[serde(default)]
     pub enable_secret_reveal: Option<bool>,
+    /// Allow mTLS operators to change workspace secret token endpoints.
+    #[serde(default)]
+    pub enable_secret_endpoint_updates: Option<bool>,
     #[serde(default)]
     pub grpc_rate_limit_requests: Option<u64>,
     #[serde(default)]
