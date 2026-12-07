@@ -687,10 +687,7 @@ and reads the changed files through the API, so a pull request cannot edit its
 own rules.
 
 `.github/frozen-paths.toml` is the one place that lists frozen paths, each freeze
-with its own failure message. It also holds the `python-sdk` freeze, which the
-`Python SDK Freeze` job in `Branch Checks` enforces through the same script
-(`--group python-sdk`); that job has no label bypass. Edit the file as moves
-are decided.
+with its own failure message. Edit the file as moves are decided.
 
 To bypass the check for a porting or removal pull request, a maintainer applies
 the `tmp:migrate` label; the check re-runs and passes. Run it
@@ -801,7 +798,7 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 | `.github/workflows/review-readiness.yml` | Labels newly opened accepted-work PRs using the shared read-only acceptance library, including drafts; routes matching reviewers when a PR is ready and classified. |
 | `.github/workflows/workflow-security.yml` | Runs informational Actionlint and High-severity Zizmor reports on GitHub-hosted runners. |
 | `.github/workflows/dependency-review.yml` | Reports dependency changes when GitHub Dependency Graph is available; otherwise publishes a neutral warning. |
-| `.github/workflows/codeql.yml` | Runs nightly informational CodeQL analysis on `main` for Rust and the Python SDK and retains SARIF artifacts. |
+| `.github/workflows/codeql.yml` | Runs nightly informational CodeQL analysis on `main` for Rust, Python and JavaScript/TypeScript and retains SARIF artifacts. |
 | `.github/workflows/codex-security.yml` | Advisory scan during prerelease qualification; scans the stable-to-candidate diff and publishes train-scoped SARIF on `main`. |
 | `.github/workflows/codex-compatibility.yml` | Reviews branch and cumulative tagged-release compatibility with Codex and retains advisory findings, PR acknowledgements, and coverage; it does not gate merging or publication. |
 | `.github/workflows/trivy-changes.yml` | Blocks pull requests and merge groups that introduce new High or Critical Helm or Dockerfile misconfigurations. |

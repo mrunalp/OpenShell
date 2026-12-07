@@ -459,7 +459,6 @@ These are the primary `mise` tasks for day-to-day development:
 | `crates/openshell-policy-cedar-runtime/` | Cedar implementation of the shared runtime contracts, selected by supervisor composition |
 | `crates/openshell-policy-runtime-interface/` | Shared policy decisions, request metadata, snapshots, and staged reload contracts; no engine implementations |
 | `crates/openshell-prover-cli/` | Standalone local policy boundary checker |
-| `python/`       | Python SDK (frozen, moved to ai-openshell/sdk-python) |
 | `proto/`        | Protocol buffer definitions and [public API conventions](proto/README.md) |
 | `tasks/`        | `mise` task definitions and build scripts     |
 | `tests/testkit/` | Support library for SDK-driven end-to-end suites |

@@ -7,7 +7,6 @@
 description = "Run all tests (Rust + Python)"
 depends = [
   "test:rust",
-  "test:python",
   "test:python-scripts",
   "test:sbom",
   "test:install-sh",
@@ -189,13 +188,6 @@ hide = true
 ["test:python-scripts"]
 description = "Test the release, RPM, E2E gateway config, and license header tooling"
 run = "uv run --no-project --with pytest --with pyyaml pytest -o \"python_files=*_test.py\" tasks/scripts/release_formula_test.py tasks/scripts/release_tooling_test.py deploy/rpm/ e2e/configs/gateway/ scripts/update_license_headers_test.py"
-hide = true
-
-["test:python"]
-description = "Run Python tests"
-depends = ["python:proto"]
-env = { UV_NO_SYNC = "1" }
-run = "uv run pytest python/"
 hide = true
 
 ["e2e:rust"]

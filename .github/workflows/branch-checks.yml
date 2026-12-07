@@ -221,7 +221,7 @@ jobs:
             sdk/conformance/oidc-token-bundle.json
           exclude: >-
             target/* e2e/rust/target/* plans/* architecture/plans/*
-            .cache/* .venv/* python/openshell/_proto/*
+            .cache/* .venv/*
             .github/* .agents/* .claude/* :(glob)**/node_modules/**
             .gitlab-ci.yml */.gitlab-ci.yml
           base: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
@@ -622,9 +622,6 @@ jobs:
       - name: Typecheck
         run: mise run python:typecheck
 
-      - name: Test
-        run: mise run test:python
-
       - name: Test Python scripts
         run: mise run test:python-scripts
 
@@ -641,30 +638,6 @@ jobs:
 
       - name: Test labeling agent
         run: mise run test:labeling-agent
-
-  python-sdk-freeze:
-    # The Python SDK moved to ai-openshell/sdk-python (#5287). PRs must not add
-    # or change its files; deleting them is allowed (the removal PR). The paths
-    # and message live in .github/frozen-paths.toml ("python-sdk" freeze).
-    # Merge queue runs skip this job; the PR already passed it.
-    name: Python SDK Freeze
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Reject changes to the Python SDK
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          # Compare against the PR head, not the checked-out merge commit: the
-          # recorded base SHA can lag main, and diffing the merge commit would
-          # then report main's own changes as the PR's.
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 tasks/scripts/check_frozen_paths.py --group python-sdk --base "$BASE_SHA" --head "$HEAD_SHA"
 
   markdown:
     name: Markdown

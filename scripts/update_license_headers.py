@@ -75,7 +75,6 @@ EXCLUDE_DIRS: set[str] = {
     ".venv",
     ".git",
     ".cache",
-    "python/openshell/_proto",
 }
 
 # Individual filenames to skip.

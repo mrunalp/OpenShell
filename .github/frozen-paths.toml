@@ -31,14 +31,3 @@ paths = [
   "tests/suites/drivers/podman/Cargo.toml",
   "tests/suites/drivers/podman/tests",
 ]
-
-# The Python SDK moved to ai-openshell/sdk-python, which imported it at v0.1.7.
-# Its files stay only until core removes them. The shared root pyproject.toml
-# and uv.lock stay editable.
-[[freeze]]
-name = "python-sdk"
-message = "The Python SDK moved to https://github.com/ai-openshell/sdk-python. Drop the Python SDK changes from this PR and open SDK changes there. Regenerated bindings are not needed here; sdk-python regenerates them from core releases."
-paths = [
-  "python",
-  "tasks/scripts/generate_python_proto.py",
-]

@@ -3,7 +3,7 @@
 ## Running Tests
 
 ```bash
-mise run test          # Rust + Python unit tests
+mise run test          # Rust unit tests and Python script tests
 mise run e2e           # End-to-end tests (starts a Docker-backed gateway)
 mise run ci            # Everything: lint, compile checks, and tests
 ```
@@ -13,7 +13,6 @@ mise run ci            # Everything: lint, compile checks, and tests
 ```text
 crates/*/src/          # Inline #[cfg(test)] modules
 crates/*/tests/        # Rust integration tests
-python/openshell/      # Python unit tests (*_test.py suffix)
 e2e/workload/          # E2E Python image the sandboxes run python3, curl, and git from
 e2e/rust/              # Rust CLI E2E tests
 tests/testkit/         # Support library for SDK-driven E2E suites
@@ -188,29 +187,12 @@ Windows token-file tests explicitly skip POSIX
 mode-bit assertions; those skips do not establish Windows ACL protection.
 Use a checkout with LF text files when running Unix-shell fixture checks.
 
-## Python Unit Tests
+## Python Script Tests
 
-Python unit tests use the `*_test.py` suffix convention (not `test_*` prefix)
-and live alongside the source in `python/openshell/`. They use mock-based
-patterns with fake gRPC stubs:
-
-```python
-def test_exec_python_serializes_callable_payload() -> None:
-    stub = _FakeStub()
-    client = _client_with_fake_stub(stub)
-
-    def add(a: int, b: int) -> int:
-        return a + b
-
-    result = client.exec_python("sandbox-1", add, args=(2, 3))
-    assert result.exit_code == 0
-```
-
-Run Python unit tests only:
-
-```bash
-mise run test:python   # uv run pytest python/
-```
+Tests for the repository's Python scripts use the `*_test.py` suffix and live
+next to the script they test. `mise run test:python-scripts` runs the release,
+RPM, E2E gateway config, and license header script tests; other script tests
+have their own `test:*` tasks in `tasks/test.toml`.
 
 ## E2E Tests
 
