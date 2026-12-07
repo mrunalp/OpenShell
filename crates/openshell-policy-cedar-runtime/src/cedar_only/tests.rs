@@ -508,6 +508,45 @@ fn middleware_only_reload_advances_the_cedar_generation_and_closes_tunnels() {
     );
 }
 
+/// Policy load events record `decision_generation` as `active_generation`, so
+/// it must be the generation Cedar decisions report, not the middleware
+/// generation the configuration guard pins.
+#[test]
+fn decision_generation_reports_the_cedar_generation_after_a_commit() {
+    let cedar = Arc::new(
+        CedarOnlyEngine::from_proto(&middleware_policy("api.example.com")).expect("policy loads"),
+    );
+    let engine = openshell_policy_runtime_interface::PolicyEngine::from(Arc::clone(&cedar));
+    // A registry swap advances only the middleware generation, so the two
+    // counters diverge.
+    engine
+        .replace_middleware_registry(MiddlewareRegistry::default())
+        .expect("registry swap");
+    let staged = cedar
+        .stage(&middleware_policy("other.example.com"), 0)
+        .expect("stage");
+    let guard = cedar
+        .commit_configuration(staged, None, || {})
+        .expect("commit");
+    let decision = engine
+        .authorize_egress(&middleware_input("api.example.com"))
+        .expect("authorize");
+
+    assert_ne!(
+        guard.captured_generation(),
+        decision.generation,
+        "the configuration guard pins the middleware generation"
+    );
+    assert_eq!(engine.decision_generation(&guard), decision.generation);
+    let startup_guard = engine
+        .configuration_generation_guard()
+        .expect("configuration guard");
+    assert_eq!(
+        engine.decision_generation(&startup_guard),
+        decision.generation
+    );
+}
+
 /// Existing Cedar guards become stale before credentials change, as the
 /// YAML reload guarantees.
 #[test]

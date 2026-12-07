@@ -394,6 +394,8 @@ network_policies:
         )
         .unwrap(),
     );
+    // Move past the initial generation so a zero default cannot pass.
+    let policy_generation = engine.publish_credential_change().unwrap().to_string();
     let identity = Ok(ContractBinaryIdentity {
         executable: ContractExecutableIdentity {
             path: executable_path("/usr/bin/python3"),
@@ -541,6 +543,7 @@ network_policies:
             .starts_with(&format!("FORWARD_L7 {decision} GET "))
     );
     assert_eq!(record["firewall_rule"]["type"], "l7");
+    assert_eq!(record["firewall_rule"]["version"], policy_generation);
     assert!(record.get("status_id").is_none());
     assert!(record.get("status_detail").is_none());
     for (index, control) in records.iter().enumerate() {
@@ -869,6 +872,8 @@ network_policies:
         )
         .unwrap(),
     );
+    // Move past the initial generation so a zero default cannot pass.
+    let policy_generation = engine.publish_credential_change().unwrap().to_string();
     let capture = RequestTracing::new(Some(Sampler::AlwaysOn));
     let subscriber = capture
         .subscriber()
@@ -1066,6 +1071,7 @@ network_policies:
                 })
         );
         assert_eq!(records[3]["firewall_rule"]["type"], "l7-websocket");
+        assert_eq!(records[3]["firewall_rule"]["version"], policy_generation);
         assert_eq!(records[3]["action_id"], if allow_frame { 1 } else { 2 });
         for record in &records[3..] {
             assert!(record["metadata"].get("correlation_uid").is_none());
