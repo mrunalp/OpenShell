@@ -864,6 +864,37 @@ async fn token_requests(server: &MockServer, token_path: &str) -> Vec<String> {
         .collect()
 }
 
+/// Inline `provider`'s secret references, then report the secrets its refresh
+/// still references.
+async fn inline_then_references(
+    state: &Arc<ServerState>,
+    provider: &str,
+) -> (Result<(), tonic::Status>, HashMap<String, String>) {
+    let inlined = handle_inline_provider_refresh_secrets(
+        state,
+        authed_request(InlineProviderRefreshSecretsRequest {
+            workspace_scope: Some(default_workspace()),
+            provider: provider.to_string(),
+            credential_key: KEY.to_string(),
+            request_id: String::new(),
+        }),
+    )
+    .await
+    .map(|_| ());
+    let status = handle_get_provider_refresh_status(
+        state,
+        authed_request(GetProviderRefreshStatusRequest {
+            workspace_scope: Some(default_workspace()),
+            provider: provider.to_string(),
+            credential_key: KEY.to_string(),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+    (inlined, status.credentials[0].material_secrets.clone())
+}
+
 #[tokio::test]
 async fn edited_endpoints_gate_new_bindings_and_every_mint() {
     // Two token endpoints on one host, distinguished only by path.
@@ -989,6 +1020,20 @@ async fn edited_endpoints_gate_new_bindings_and_every_mint() {
         .expect("a kept endpoint still mints");
     assert_eq!(token_requests(&server, "/b/token").await.len(), 2);
 
+    // Inlining cannot carry A's revoked endpoint into a provider-owned copy,
+    // which a gateway without workspace secrets would mint with unchecked.
+    // The reference stays, so rollback still finds the grant.
+    let reference = HashMap::from([("client_secret".to_string(), "acme".to_string())]);
+    let (inlined, references) = inline_then_references(&state, "provider-a").await;
+    let err = inlined.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(
+        err.message().contains("no longer allows"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(references, reference);
+
     // Clearing the list stops B as well.
     set_allowed_endpoints(&state, &[]).await;
     let err = rotate_provider(&state, "provider-b")
@@ -996,4 +1041,7 @@ async fn edited_endpoints_gate_new_bindings_and_every_mint() {
         .expect_err("a cleared list allows no endpoint");
     assert!(err.message().contains("not allowed"), "{}", err.message());
     assert_eq!(token_requests(&server, "/b/token").await.len(), 2);
+    let (inlined, references) = inline_then_references(&state, "provider-b").await;
+    assert_eq!(inlined.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(references, reference);
 }

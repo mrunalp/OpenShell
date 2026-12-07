@@ -800,13 +800,13 @@ Before rolling back to a release without workspace secrets:
    `enable_secret_endpoint_updates = false`.
 2. For each row of `openshell provider refresh status` with a value in the
    `MATERIAL_SECRETS` column, run `openshell provider refresh rotate` for that
-   provider and credential key. If it fails because the token endpoint is not
-   allowed by a referenced workspace secret, an operator removed that endpoint
-   after the grant was configured. The older gateway does not check endpoint
-   lists and would mint against it again, so delete that grant with
-   `openshell provider refresh delete`. Then run
-   `openshell provider refresh inline-secrets` for each remaining row. Retry
-   either command if a mint is in progress.
+   provider and credential key. Run `openshell provider refresh inline-secrets`
+   for it only after the rotation succeeds: only a successful mint shows that
+   every referenced secret still allows the grant's endpoint, which the older
+   gateway does not check. If the rotation fails and you cannot fix the cause,
+   delete the grant with `openshell provider refresh delete`. Inlining also
+   refuses a grant whose endpoint a referenced secret no longer allows. Retry a
+   command that fails because a mint is in progress.
 3. Run `openshell secret list` in each workspace and find every secret another
    service reads directly through `RevealSecret`. These include all secrets
    whose `REFRESH ENDPOINTS` column shows `reveal-only`, and any
@@ -846,7 +846,8 @@ It does not depend on `enable_secret_reveal`. No user identity can call it,
 whatever its roles or scopes, and every attempt is audited. Approving an
 endpoint lets provider refresh send the value there, so enable it only if you
 trust every operator certificate holder as you would for reveal. Removing an
-endpoint rejects new bindings to it and stops the next mint that would call it;
+endpoint rejects new bindings to it, refuses to inline grants that use it, and
+stops the next mint that would call it;
 tokens already issued stay valid until they expire. An edit does not reach
 grants whose references were already copied with
 `openshell provider refresh inline-secrets`: they keep their own copy of the

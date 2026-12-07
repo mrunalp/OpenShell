@@ -3936,6 +3936,24 @@ fn validate_material_secret_keys(
     Ok(())
 }
 
+/// The normalized token endpoint a mint of this refresh calls, as compared with
+/// a workspace secret's allowed endpoints.
+fn secret_bound_token_endpoint(
+    strategy: i32,
+    material: &HashMap<String, String>,
+    token_url: &str,
+) -> Result<String, Status> {
+    let endpoint = minter::effective_token_endpoint(&minter::MintRequest {
+        strategy,
+        material: material.clone(),
+        token_url: token_url.to_string(),
+        ..Default::default()
+    })?;
+    openshell_credential_issuer::endpoint::parse_token_endpoint(&endpoint)
+        .map(|endpoint| endpoint.to_string())
+        .map_err(|reason| Status::failed_precondition(format!("refresh token endpoint {reason}")))
+}
+
 /// Resolve referenced secrets to immutable IDs and check that the token
 /// endpoint this refresh will call is one each secret allows.
 async fn bind_material_secrets(
@@ -3950,15 +3968,7 @@ async fn bind_material_secrets(
     if material_secrets.is_empty() {
         return Ok(bindings);
     }
-    let endpoint = minter::effective_token_endpoint(&minter::MintRequest {
-        strategy: strategy as i32,
-        material: material.clone(),
-        token_url: token_url.to_string(),
-        ..Default::default()
-    })?;
-    let endpoint = openshell_credential_issuer::endpoint::parse_token_endpoint(&endpoint)
-        .map_err(|reason| Status::failed_precondition(format!("refresh token endpoint {reason}")))?
-        .to_string();
+    let endpoint = secret_bound_token_endpoint(strategy as i32, material, token_url)?;
     for (material_key, name) in material_secrets {
         let secret = super::secret::get_live_secret(&state.store, workspace, name)
             .await?
@@ -6009,10 +6019,23 @@ pub(super) async fn handle_inline_provider_refresh_secrets(
             status: Some(crate::provider_refresh::refresh_status_from_state(&refresh)),
         }));
     }
+    // Refuse to copy a value whose secret no longer allows this grant's
+    // endpoint. The reference stays, so the grant stays visible as a secret
+    // user, and a gateway without workspace secrets, which ignores copied
+    // endpoint constraints, never inherits a revoked endpoint. Endpoint edits
+    // hold the workspace lock held here, so the check cannot go stale.
+    let endpoint =
+        secret_bound_token_endpoint(refresh.strategy, &refresh.material, &refresh.token_url)?;
     let mut constraints = secret_refs::material_endpoint_constraints(refresh.metadata.as_ref())?;
     let mut values = HashMap::new();
     for (material_key, binding) in &bindings {
         let (value, allowed_endpoints) = read_workspace_secret(state, &workspace, binding).await?;
+        if !allowed_endpoints.contains(&endpoint) {
+            return Err(Status::failed_precondition(format!(
+                "workspace secret '{}' no longer allows token endpoint {endpoint}; delete the refresh grant or reconfigure it with an allowed endpoint",
+                binding.name
+            )));
+        }
         values.insert(material_key.clone(), value);
         constraints.insert(material_key.clone(), allowed_endpoints);
     }
