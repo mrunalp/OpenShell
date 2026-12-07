@@ -16,7 +16,8 @@ use miette::{IntoDiagnostic, Result, miette};
 use openshell_core::provider_credentials::ProviderCredentialState;
 use openshell_core::secrets::{SecretResolver, contains_reserved_credential_marker};
 use openshell_ocsf::{
-    ActionId, ActivityId, DispositionId, Endpoint, NetworkActivityBuilder, SeverityId, StatusId,
+    ActionId, ActivityId, DispositionId, Endpoint, FirewallRule, NetworkActivityBuilder,
+    SeverityId, StatusId,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -1392,7 +1393,8 @@ fn inspect_websocket_text_message(
     emit_websocket_l7_event(
         host,
         port,
-        policy_name,
+        websocket_rule(policy_name, Some(&l7_decision))
+            .with_policy_generation(inspector.engine.captured_generation()),
         Some(&l7_decision),
         &request_info,
         decision,
@@ -1427,7 +1429,7 @@ fn inspect_graphql_websocket_message(
             emit_websocket_l7_event(
                 host,
                 port,
-                policy_name,
+                websocket_rule(policy_name, None),
                 None,
                 &request_info,
                 "allow",
@@ -1469,7 +1471,13 @@ fn inspect_graphql_websocket_message(
             emit_websocket_l7_event(
                 host,
                 port,
-                policy_name,
+                // A parse error rejects the message before policy evaluation.
+                if force_deny {
+                    websocket_rule(policy_name, Some(&l7_decision))
+                } else {
+                    websocket_rule(policy_name, Some(&l7_decision))
+                        .with_policy_generation(inspector.engine.captured_generation())
+                },
                 Some(&l7_decision),
                 &request_info,
                 decision,
@@ -2048,22 +2056,31 @@ fn rewrite_event_message(host: &str, port: u16, replacements: usize) -> String {
     )
 }
 
+/// Firewall rule for a WebSocket message event. It names the policy that
+/// decided the message, or `-` when none or several did; without a decision it
+/// names the connection's policy, or `-` when that is unnamed. Add the
+/// generation with [`FirewallRule::with_policy_generation`] for a policy
+/// decision; a rejection made before policy evaluation omits it.
+fn websocket_rule(policy_name: &str, l7_decision: Option<&L7Decision>) -> FirewallRule {
+    let name = match l7_decision {
+        Some(l7_decision) => l7_decision.rule_name(),
+        None if policy_name.is_empty() => "-",
+        None => policy_name,
+    };
+    FirewallRule::new(name, "l7-websocket")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_websocket_l7_event(
     host: &str,
     port: u16,
-    policy_name: &str,
+    rule: FirewallRule,
     l7_decision: Option<&L7Decision>,
     request_info: &L7RequestInfo,
     decision: &str,
     reason: &str,
     graphql: Option<&crate::l7::graphql::GraphqlRequestInfo>,
 ) {
-    let policy_name = match l7_decision {
-        Some(l7_decision) => l7_decision.rule_name(),
-        None if policy_name.is_empty() => "-",
-        None => policy_name,
-    };
     let (action_id, disposition_id, severity) = match decision {
         "deny" => (ActionId::Denied, DispositionId::Blocked, SeverityId::Medium),
         "allow" | "audit" => (
@@ -2081,18 +2098,18 @@ fn emit_websocket_l7_event(
         .map(crate::l7::graphql::log_summary)
         .map(|summary| format!(" {summary}"))
         .unwrap_or_default();
-    let event = NetworkActivityBuilder::new(openshell_ocsf::ctx::ctx())
+    let builder = NetworkActivityBuilder::new(openshell_ocsf::ctx::ctx())
         .activity(ActivityId::Other)
         .action(action_id)
         .disposition(disposition_id)
         .severity(severity)
         .status(StatusId::Success)
         .dst_endpoint(Endpoint::from_domain(host, port))
-        .firewall_rule(policy_name, "l7-websocket")
-        .message(format!(
-            "WEBSOCKET_L7_REQUEST {decision} {} {host}:{port}{}{} reason={reason}",
-            request_info.action, request_info.target, summary
-        ));
+        .firewall_rule_value(rule);
+    let event = builder.message(format!(
+        "WEBSOCKET_L7_REQUEST {decision} {} {host}:{port}{}{} reason={reason}",
+        request_info.action, request_info.target, summary
+    ));
     let event = match l7_decision {
         Some(l7_decision) => event
             .unmapped("matched_policies", l7_decision.matched_policies.clone())

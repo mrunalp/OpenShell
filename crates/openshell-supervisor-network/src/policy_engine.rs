@@ -107,7 +107,7 @@ impl PolicyBackend for OpaEngine {
     fn middleware_runner(&self) -> Result<ChainRunner> {
         self.middleware_runner()
     }
-    fn replace_middleware_registry(&self, registry: MiddlewareRegistry) -> Result<()> {
+    fn replace_middleware_registry(&self, registry: MiddlewareRegistry) -> Result<u64> {
         self.replace_middleware_registry(registry)
     }
     fn passthrough_snapshot(&self) -> Result<Option<ActiveMiddleware>> {

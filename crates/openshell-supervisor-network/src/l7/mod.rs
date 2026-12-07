@@ -54,14 +54,23 @@ use std::sync::{Arc, Mutex};
 use crate::policy_types::EndpointConfig;
 use crate::policy_types::PolicyGenerationGuard;
 
-/// Records the policies that decided a request.
+/// Firewall rule naming the policy that decided a request, or `-` when none or
+/// several did. Add the generation with
+/// [`openshell_ocsf::FirewallRule::with_policy_generation`] for a policy
+/// decision; a rejection made before policy evaluation omits it.
+pub(crate) fn request_rule(decision: &L7Decision, rule_type: &str) -> openshell_ocsf::FirewallRule {
+    openshell_ocsf::FirewallRule::new(decision.rule_name(), rule_type)
+}
+
+/// Records the policies that decided a request. `rule` comes from
+/// [`request_rule`].
 pub(crate) fn with_request_decision<'a, C>(
     builder: openshell_ocsf::HttpActivityBuilder<'a, C>,
     decision: &L7Decision,
-    engine_type: &str,
+    rule: openshell_ocsf::FirewallRule,
 ) -> openshell_ocsf::HttpActivityBuilder<'a, C> {
     builder
-        .firewall_rule(decision.rule_name(), engine_type)
+        .firewall_rule_value(rule)
         .unmapped("matched_policies", decision.matched_policies.clone())
 }
 
