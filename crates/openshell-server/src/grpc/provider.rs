@@ -6054,8 +6054,10 @@ pub(super) async fn handle_inline_provider_refresh_secrets(
     let mut values = HashMap::new();
     for (material_key, binding, value, allowed_endpoints) in reads {
         if !allowed_endpoints.contains(&endpoint) {
+            // Omit the endpoint: it can embed secret material such as a
+            // `tenant_id`.
             return Err(Status::failed_precondition(format!(
-                "workspace secret '{}' no longer allows token endpoint {endpoint}; delete the refresh grant or reconfigure it with an allowed endpoint",
+                "workspace secret '{}' no longer allows this grant's token endpoint; delete the refresh grant or reconfigure it with an allowed endpoint",
                 binding.name
             )));
         }

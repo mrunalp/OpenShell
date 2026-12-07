@@ -1081,8 +1081,11 @@ async fn inlining_checks_the_tenant_endpoint_a_mint_would_call() {
     set_allowed_endpoints(&state, &[fallback]).await;
     let (inlined, references) = inline_then_references(&state, PROVIDER).await;
     let err = inlined.unwrap_err();
+    // The fallback stays approved, so the refusal shows the tenant endpoint
+    // was checked. The message never echoes it: it embeds secret material.
     assert_eq!(err.code(), Code::FailedPrecondition);
-    assert!(err.message().contains(tenant), "{}", err.message());
+    assert!(!err.message().contains("tenant-1"), "{}", err.message());
+    assert!(err.message().contains("'acme'"), "{}", err.message());
     assert_eq!(
         references,
         HashMap::from([("client_secret".to_string(), "acme".to_string())])
