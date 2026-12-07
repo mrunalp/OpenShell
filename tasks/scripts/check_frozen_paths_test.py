@@ -36,6 +36,15 @@ def test_rename_out_passes_and_in_fails():
     assert v(("crates/openshell-container-runtime/x.rs", "renamed"))
 
 
+def test_driver_suite_sources_are_frozen_but_lockfiles_are_not():
+    assert v(("tests/suites/drivers/podman/tests/userns.rs", "modified"))
+    assert v(("tests/suites/drivers/docker/tests/new.rs", "added"))
+    assert v(("tests/suites/drivers/podman/Cargo.toml", "modified"))
+    assert v(("tests/suites/drivers/docker/Cargo.lock", "modified")) == []
+    assert v(("tests/suites/drivers/podman/Cargo.lock", "modified")) == []
+    assert v(("tests/suites/drivers/kubernetes/tests/x.rs", "added")) == []
+
+
 def test_outside_and_prefix_lookalikes_pass():
     assert v(("crates/openshell-driver-docker-extra/lib.rs", "modified")) == []
     assert v(("crates/openshell-core/src/lib.rs", "modified")) == []
