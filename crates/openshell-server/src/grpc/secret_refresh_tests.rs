@@ -1045,3 +1045,46 @@ async fn edited_endpoints_gate_new_bindings_and_every_mint() {
     assert_eq!(inlined.unwrap_err().code(), Code::FailedPrecondition);
     assert_eq!(references, reference);
 }
+
+#[tokio::test]
+async fn inlining_checks_the_tenant_endpoint_a_mint_would_call() {
+    // `tenant_id` is secret material, so configuration stores it apart from the
+    // other material. A mint calls the tenant URL, not the profile fallback.
+    let fallback = "https://login.example.com/token";
+    let tenant = "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token";
+    let strategy = ProviderCredentialRefreshStrategy::Oauth2ClientCredentials;
+    let mut state = enabled_state().await;
+    Arc::get_mut(&mut state)
+        .expect("test state is not shared yet")
+        .config
+        .workspace_secrets
+        .endpoint_updates_enabled = true;
+    import_profile_with_material(
+        &state,
+        strategy,
+        fallback,
+        vec![material("tenant_id", true)],
+    )
+    .await;
+    create_secret(&state, "client-secret", tenant).await;
+    set_allowed_endpoints(&state, &[tenant, fallback]).await;
+    let mut request = configure_request(strategy);
+    request
+        .material
+        .insert("tenant_id".to_string(), "tenant-1".to_string());
+    configure(&state, request).await.expect("configure");
+    let stored = refresh_state(&state).await;
+    assert!(!stored.material.contains_key("tenant_id"));
+    assert!(stored.secret_material_handles.contains_key("tenant_id"));
+
+    // Revoke the tenant endpoint while the fallback stays approved.
+    set_allowed_endpoints(&state, &[fallback]).await;
+    let (inlined, references) = inline_then_references(&state, PROVIDER).await;
+    let err = inlined.unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert!(err.message().contains(tenant), "{}", err.message());
+    assert_eq!(
+        references,
+        HashMap::from([("client_secret".to_string(), "acme".to_string())])
+    );
+}

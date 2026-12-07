@@ -6024,12 +6024,35 @@ pub(super) async fn handle_inline_provider_refresh_secrets(
     // user, and a gateway without workspace secrets, which ignores copied
     // endpoint constraints, never inherits a revoked endpoint. Endpoint edits
     // hold the workspace lock held here, so the check cannot go stale.
-    let endpoint =
-        secret_bound_token_endpoint(refresh.strategy, &refresh.material, &refresh.token_url)?;
-    let mut constraints = secret_refs::material_endpoint_constraints(refresh.metadata.as_ref())?;
-    let mut values = HashMap::new();
+    //
+    // Derive the endpoint from the material a mint resolves, in the same
+    // order: stored material, then provider-owned secret material, then
+    // workspace secret values. Keys such as `installation_id` or `tenant_id`
+    // may be stored as secret material, and they select the endpoint.
+    let mut mint_material = refresh.material.clone();
+    if !refresh.secret_material_handles.is_empty() {
+        mint_material.extend(
+            state
+                .credentials
+                .resolve_refresh_material(
+                    crate::provider_refresh::refresh_material_scope(&refresh),
+                    &refresh.secret_material_handles,
+                )
+                .await?,
+        );
+    }
+    let mut reads = Vec::with_capacity(bindings.len());
     for (material_key, binding) in &bindings {
         let (value, allowed_endpoints) = read_workspace_secret(state, &workspace, binding).await?;
+        mint_material.insert(material_key.clone(), value.clone());
+        reads.push((material_key, binding, value, allowed_endpoints));
+    }
+    let endpoint =
+        secret_bound_token_endpoint(refresh.strategy, &mint_material, &refresh.token_url)?;
+    drop(mint_material);
+    let mut constraints = secret_refs::material_endpoint_constraints(refresh.metadata.as_ref())?;
+    let mut values = HashMap::new();
+    for (material_key, binding, value, allowed_endpoints) in reads {
         if !allowed_endpoints.contains(&endpoint) {
             return Err(Status::failed_precondition(format!(
                 "workspace secret '{}' no longer allows token endpoint {endpoint}; delete the refresh grant or reconfigure it with an allowed endpoint",
@@ -9493,6 +9516,78 @@ pub(super) mod tests {
         .status
         .unwrap();
         assert_eq!(inlined.credential_key, "GH_TOKEN");
+        assert!(inlined.material_secrets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn inlining_resolves_a_secret_installation_id_like_a_mint() {
+        use openshell_core::proto::{CreateSecretRequest, SecretRefreshUse};
+
+        let (mut state, server, _, mut configure) = github_app_refresh_fixture().await;
+        configure.credential_key = "GH_TOKEN".into();
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .config
+            .workspace_secrets
+            .enabled = true;
+        super::super::secret::handle_create_secret(
+            &state,
+            authed_request(CreateSecretRequest {
+                name: "app-key".into(),
+                value: configure.material.remove("private_key").unwrap(),
+                refresh_use: Some(SecretRefreshUse {
+                    allowed_endpoints: vec![format!(
+                        "{}/app/installations/123/access_tokens",
+                        server.uri()
+                    )],
+                }),
+                workspace_scope: configure.workspace_scope.clone(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        configure
+            .material_secrets
+            .insert("private_key".into(), "app-key".into());
+        configure.secret_material_keys = vec!["installation_id".into(), "private_key".into()];
+        handle_configure_provider_refresh(&state, authed_request(configure))
+            .await
+            .unwrap();
+        let provider = state
+            .store
+            .get_message_by_name::<Provider>("default", "github-app-test")
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = state
+            .refresh
+            .get("default", provider.object_id(), "GH_TOKEN")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!stored.material.contains_key("installation_id"));
+        assert!(
+            stored
+                .secret_material_handles
+                .contains_key("installation_id")
+        );
+
+        // The approved installation endpoint comes from the stored ID.
+        let inlined = handle_inline_provider_refresh_secrets(
+            &state,
+            authed_request(InlineProviderRefreshSecretsRequest {
+                provider: "github-app-test".into(),
+                credential_key: "GH_TOKEN".into(),
+                workspace_scope: Some(openshell_core::proto::workspace_selector("default")),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("inline with an approved installation endpoint")
+        .into_inner()
+        .status
+        .unwrap();
         assert!(inlined.material_secrets.is_empty());
     }
 
