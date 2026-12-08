@@ -2,6 +2,14 @@
 
 Kubernetes-backed compute driver for OpenShell cluster deployments.
 
+Application endpoint resolution uses a metadata-only Sandbox watch to map each
+sandbox ID to its Kubernetes resource. Every resolution still fetches that
+resource by name and checks its UID, gateway labels, and deletion state before
+validating supervisor placement. The watch must finish its initial list;
+ambiguous IDs and watch errors make resolution unavailable until a fresh list
+completes. Renewals use point reads to avoid repeated label-selected Sandbox
+LISTs exhausting Kubernetes API flow-control capacity.
+
 Caller driver config is disabled by default. External resource references need
 administrator-controlled approval labels in every workspace mode, including
 before restart and scheduling-gate release. GPU devices are temporarily exempt.

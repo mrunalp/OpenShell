@@ -174,6 +174,15 @@ fn report_object_name(route: &str, auth_epoch: u64) -> String {
     format!("{route}:{auth_epoch}")
 }
 
+/// Global records needed to validate one acknowledged application attachment.
+pub fn app_endpoint_authority_names(route: &str, auth_epoch: u64) -> [(&'static str, String); 3] {
+    [
+        (ASSIGNMENT_OBJECT_TYPE, route.to_string()),
+        (OWNER_OBJECT_TYPE, route.to_string()),
+        (REPORT_OBJECT_TYPE, report_object_name(route, auth_epoch)),
+    ]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct MemberPayload {
     member_id: String,
@@ -451,8 +460,8 @@ pub struct SupervisorPool {
     owner_gone_since: Mutex<HashMap<String, (u64, tokio::time::Instant)>>,
     /// Takeover credentials minted for terms of members this replica serves.
     minted: Mutex<HashMap<(String, u64), (SandboxInstanceTakeover, tokio::time::Instant)>>,
-    /// Launch material loaded for instances owned by members this replica
-    /// serves, or launched here.
+    /// Launch material of desired generations loaded here. Retained across
+    /// host reconnects; assignments still require their current owner.
     materials: Mutex<HashMap<String, SandboxInstanceAssignment>>,
     /// The last report this replica recorded of each route.
     /// When each owner record of an instance that is no longer desired was
@@ -550,13 +559,40 @@ pub async fn app_endpoint_current(
     sandbox: &Sandbox,
     endpoint: &openshell_core::proto::compute::v1::SupervisorAppEndpoint,
 ) -> Result<bool, PersistenceError> {
+    app_endpoint_current_from(store, sandbox, endpoint).await
+}
+
+pub async fn app_endpoint_current_from(
+    store: &impl crate::persistence::object_view::ObjectReader,
+    sandbox: &Sandbox,
+    endpoint: &openshell_core::proto::compute::v1::SupervisorAppEndpoint,
+) -> Result<bool, PersistenceError> {
+    app_endpoint_authority_from(store, sandbox, endpoint, true).await
+}
+
+/// An acknowledged attachment survives control-stream and member-heartbeat
+/// interruption. Assignment withdrawal or replacement still fences it.
+pub async fn app_endpoint_attached_from(
+    store: &impl crate::persistence::object_view::ObjectReader,
+    sandbox: &Sandbox,
+    endpoint: &openshell_core::proto::compute::v1::SupervisorAppEndpoint,
+) -> Result<bool, PersistenceError> {
+    app_endpoint_authority_from(store, sandbox, endpoint, false).await
+}
+
+async fn app_endpoint_authority_from(
+    store: &impl crate::persistence::object_view::ObjectReader,
+    sandbox: &Sandbox,
+    endpoint: &openshell_core::proto::compute::v1::SupervisorAppEndpoint,
+    require_live_member: bool,
+) -> Result<bool, PersistenceError> {
     let Some(metadata) = &sandbox.metadata else {
         return Ok(false);
     };
     let identity = PersistedSandboxIdentity::read(&metadata.annotations)
         .map_err(|error| PersistenceError::Decode(error.to_string()))?;
     let Some(assignment_row) = store
-        .get_by_name(ASSIGNMENT_OBJECT_TYPE, "", &endpoint.pool_route)
+        .named_record(ASSIGNMENT_OBJECT_TYPE, "", &endpoint.pool_route)
         .await?
     else {
         return Ok(false);
@@ -571,7 +607,7 @@ pub async fn app_endpoint_current(
         return Ok(false);
     }
     let Some(row) = store
-        .get(OWNER_OBJECT_TYPE, &owner_object_id(&endpoint.pool_route))
+        .record(OWNER_OBJECT_TYPE, &owner_object_id(&endpoint.pool_route))
         .await?
     else {
         return Ok(false);
@@ -587,33 +623,35 @@ pub async fn app_endpoint_current(
     {
         return Ok(false);
     }
-    let Some(member_row) = store
-        .get(MEMBER_OBJECT_TYPE, &member_object_id(&owner.member_id))
-        .await?
-    else {
-        return Ok(false);
-    };
-    if now_ms().saturating_sub(member_row.updated_at_ms)
-        >= i64::try_from(MEMBER_TTL.as_millis()).expect("bounded member TTL")
-    {
-        return Ok(false);
-    }
-    let member: MemberPayload = serde_json::from_slice(&member_row.payload)
-        .map_err(|error| PersistenceError::Decode(error.to_string()))?;
-    if member.member_id != owner.member_id
-        || member.process_id != owner.process_id
-        || member.leaving
-        || member
-            .runtime_address
-            .parse::<std::net::SocketAddr>()
-            .ok()
-            .map(|a| a.ip())
-            != endpoint.host.parse::<std::net::IpAddr>().ok()
-    {
-        return Ok(false);
+    if require_live_member {
+        let Some(member_row) = store
+            .record(MEMBER_OBJECT_TYPE, &member_object_id(&owner.member_id))
+            .await?
+        else {
+            return Ok(false);
+        };
+        if now_ms().saturating_sub(member_row.updated_at_ms)
+            >= i64::try_from(MEMBER_TTL.as_millis()).expect("bounded member TTL")
+        {
+            return Ok(false);
+        }
+        let member: MemberPayload = serde_json::from_slice(&member_row.payload)
+            .map_err(|error| PersistenceError::Decode(error.to_string()))?;
+        if member.member_id != owner.member_id
+            || member.process_id != owner.process_id
+            || member.leaving
+            || member
+                .runtime_address
+                .parse::<std::net::SocketAddr>()
+                .ok()
+                .map(|a| a.ip())
+                != endpoint.host.parse::<std::net::IpAddr>().ok()
+        {
+            return Ok(false);
+        }
     }
     let Some(report_row) = store
-        .get(
+        .record(
             REPORT_OBJECT_TYPE,
             &report_object_id(&owner.route, owner.auth_epoch),
         )
@@ -628,7 +666,10 @@ pub async fn app_endpoint_current(
         && report.member_id == owner.member_id
         && report.process_id == owner.process_id
         && report.auth_epoch == owner.auth_epoch
-        && report.ready
+        // Readiness tracks the gateway control session. A previously accepted
+        // attachment still serves while that session reconnects; only new
+        // admission needs a currently accepted control session.
+        && (!require_live_member || report.ready)
         && report.phase == SandboxInstancePhase::Supervising as i32)
 }
 
@@ -2832,9 +2873,8 @@ impl SupervisorPool {
         }
     }
 
-    /// Launch material of the desired instances owned, or about to be taken
-    /// over, by member processes this replica serves; at most
-    /// [`LOAD_PER_PASS`] new loads per pass.
+    /// Retain loaded material for desired generations across host reconnects.
+    /// Load at most [`LOAD_PER_PASS`] missing assignments for connected hosts.
     async fn load_materials(
         &self,
         owners: &BTreeMap<String, OwnerRecord>,
@@ -2860,7 +2900,7 @@ impl SupervisorPool {
         let missing = {
             let mut materials = lock(&self.materials);
             materials.retain(|route, assignment| {
-                wanted.get(route).is_some_and(|record| {
+                desired.get(route).is_some_and(|record| {
                     record.payload.generation == assignment.generation
                         && record.payload.sandbox_id == assignment.sandbox_id
                         && record.payload.prepared == assignment.prepared
@@ -2895,7 +2935,10 @@ impl SupervisorPool {
         }
         lock(&self.materials)
             .iter()
-            .filter(|(route, _)| wanted.contains_key(*route))
+            // A disconnected host may reconnect before the next pass. Keep
+            // its assignments available for that stream's acknowledgement;
+            // the controller checks the current owning process and term.
+            .filter(|(route, _)| desired.contains_key(*route))
             .map(|(route, assignment)| (route.clone(), assignment.clone()))
             .collect()
     }
@@ -3554,6 +3597,8 @@ impl InstancePlacement for PoolPlacement {
 
 #[cfg(test)]
 mod tests {
+    mod reconnect_tests;
+
     use super::*;
     use crate::auth::sandbox_session::PersistedSandboxIdentity;
     use crate::persistence::test_postgres::TestSchema;
@@ -5890,7 +5935,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn application_endpoints_require_current_acknowledged_owner_and_live_member() {
+    async fn application_endpoints_distinguish_admission_liveness_from_attachment_ownership() {
         let fixture = Fixture::new().await;
         fixture.member("m1", "p1", false).await;
         let route = fixture.fill("m1", "p1", 1).await.remove(0);
@@ -5925,11 +5970,58 @@ mod tests {
             connected_at_ms: now_ms(),
         };
         fixture.write_report(report.clone()).await;
+        let mut authority = crate::persistence::object_view::ObjectView::default();
+        authority
+            .synchronize_named(
+                &fixture.store,
+                &app_endpoint_authority_names(&endpoint.pool_route, endpoint.ownership_epoch),
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(authority.records.len(), 3);
+        assert!(
+            app_endpoint_attached_from(&authority, &sandbox, &endpoint)
+                .await
+                .unwrap()
+        );
         assert!(
             app_endpoint_current(&fixture.store, &sandbox, &endpoint)
                 .await
                 .unwrap()
         );
+        fixture
+            .write_report(ReportPayload {
+                ready: false,
+                ..report.clone()
+            })
+            .await;
+        assert!(
+            app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "an existing attachment survives control-session reconnection"
+        );
+        assert!(
+            !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "new admission still needs an accepted control session"
+        );
+        fixture
+            .write_report(ReportPayload {
+                phase: SandboxInstancePhase::Stopping as i32,
+                ready: false,
+                ..report.clone()
+            })
+            .await;
+        assert!(
+            !app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "an explicit stop still withdraws the attachment"
+        );
+        fixture.write_report(report.clone()).await;
         endpoint.host = "10.0.0.2".into();
         assert!(
             !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
@@ -5943,6 +6035,29 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert!(
+            app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "a leaving member retains its attachment until ownership actually changes"
+        );
+        fixture
+            .store
+            .delete(MEMBER_OBJECT_TYPE, &member_object_id("m1"))
+            .await
+            .unwrap();
+        assert!(
+            app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "a missing control heartbeat does not revoke installed routes"
+        );
+        assert!(
+            !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "new admission still requires a live member"
+        );
         fixture.member("m1", "p1", false).await;
         // Returning to the same host process is still a new ownership term.
         grant_next_term(&fixture, &route, "m1", "p1").await;
@@ -5955,12 +6070,31 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert!(
+            !app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap(),
+            "an actual ownership epoch change fences the old installation"
+        );
         endpoint.ownership_epoch = 2;
         assert!(
             !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
                 .await
                 .unwrap(),
             "old acknowledged report cannot authorize the new term"
+        );
+        authority
+            .synchronize_named(
+                &fixture.store,
+                &app_endpoint_authority_names(&endpoint.pool_route, endpoint.ownership_epoch),
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        assert!(
+            !app_endpoint_attached_from(&authority, &sandbox, &endpoint)
+                .await
+                .unwrap()
         );
         fixture
             .write_report(ReportPayload {
@@ -5973,6 +6107,20 @@ mod tests {
                 .await
                 .unwrap()
         );
+        authority
+            .synchronize_named(
+                &fixture.store,
+                &app_endpoint_authority_names(&endpoint.pool_route, endpoint.ownership_epoch),
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+        assert_eq!(authority.records.len(), 3);
+        assert!(
+            app_endpoint_attached_from(&authority, &sandbox, &endpoint)
+                .await
+                .unwrap()
+        );
         fixture.member("m1", "p2", false).await;
         assert!(
             !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
@@ -5980,6 +6128,11 @@ mod tests {
                 .unwrap()
         );
         fixture.remove_owner_record(&route).await;
+        assert!(
+            !app_endpoint_attached_from(fixture.store.as_ref(), &sandbox, &endpoint)
+                .await
+                .unwrap()
+        );
         assert!(
             !app_endpoint_current(&fixture.store, &sandbox, &endpoint)
                 .await

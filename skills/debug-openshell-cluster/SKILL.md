@@ -1921,55 +1921,63 @@ drop out of discovery. New supervisors require `OPENSHELL_APP_BASE_URL` from the
 driver; `OPENSHELL_APP_SERVICE_DOMAIN` is not a compatibility input. Plan for
 service interruption when replacing dedicated Pods.
 
-Service changes arrive through polling or push configuration. Only admitted
-service declarations are installed. Polling and accepted live push sessions
-renew a 30-second lease; rejected configuration or expired freshness closes
-routes. When the listener is enabled, polling delays are capped at five seconds
-even if the configured interval is longer; failed polls do not renew the lease.
-App traffic uses application/edge authentication independently of gateway
-user authentication. The discovery API publishes accepted listener installations. CLI URLs use the
-configured application origin when `base_url` is set, otherwise the gateway path.
+Service changes arrive through polling or push configuration. Admitted routes
+remain installed for the sandbox attachment; gateway disconnects and failed polls
+do not revoke them. Explicit route changes, configuration rejection, instance
+stop/detach, and actual ownership changes do. A supervisor cannot apply a revocation
+it has not received during a partition. Reconnection reconciles the current
+configuration, including removals. Gateway, compute driver and supervisor images
+must match the internal installation-acknowledgement protocol.
 
-When enabled application routes are not published, inspect supervisor OCSF events
-whose message starts with `App listener service routes rejected` for the reason
-and configuration revision. Identical rejections are suppressed until the
-configuration instance/revision or reason changes, or installation succeeds.
-Then check the authenticated
-supervisor session and installed configuration before checking ingress. The
-gateway requests installation evidence every five seconds with a fifteen-second
-lease measured from challenge issuance. Instances report only when their serving
-freshness covers that lease. Replayed, late, stale-configuration, and replaced
-session reports cannot renew evidence. Endpoint resolution comes from the
-compute driver once per challenge/report exchange, with fresh resolution for the
-next challenge. Acceptance still checks durable ownership and shared member
-readiness; ambiguous shared ownership must not publish an address.
+Inspect supervisor OCSF events beginning `App listener service routes rejected`
+for the reason and configuration revision. Installation snapshots are sent on
+change and reconnect and retried until acknowledged. `service installation
+acceptance timed out; supervisor will retry` does not expire an earlier accepted
+attachment. Unacknowledged reports retry with exponential backoff from two to
+30 seconds; a changed installation is sent immediately and resets the backoff.
+Endpoint resolution still comes from the trusted compute driver;
+new acceptance checks live member authority, current session and declarations.
+No application backend address is accepted from the supervisor.
 
-For discovery troubleshooting, request `GetServiceRouteSnapshot` for an explicit
-active workspace using an identity with `sandbox:read` and workspace user access.
-Both discovery RPCs return `FAILED_PRECONDITION` when
-`supervisor_app_listener.enabled` is false; enable the listener before discovering routes.
-`WatchServiceRoutes` rechecks access every second and ends after one minute;
-clients must reconnect/relist. Compare installation versions separately from
-snapshot revisions: lease renewal changes expiry and the snapshot revision while
-preserving installation identity. Treat unavailable/corrupt/over-limit results as
-errors, and expire cached routes independently. Do not turn an error into an
-empty replacement. For shared pools, compare the discovered endpoint to the
-acknowledged owner's Pod IP and configured app port, not its runtime port or a
-load-balanced supervisor Service. Publication requires a current ownership term,
-live member, and acknowledged ready report. During takeover old streams may close;
-verify workload identity/memory survives and new connections reach the replacement.
-Shared serving leases last at most fifteen seconds from issuance, independently
-of configuration renewal; include membership failure detection when measuring a
-partition's stale-owner interval. Storage failures prevent renewal.
+`Configuration gateway connection failed; retrying` retains the configuration
+receiver while reconnecting, with ten-second attempts and backoff capped at four
+seconds. `Configuration task stopped` identifies a terminal configuration-task
+error; the last installed route set remains until explicit invalidation or
+attachment shutdown.
 
-Application ingress consumers call the separate `openshell.v1.ServiceDiscovery`
-service, rather than `OpenShell`. Discovery snapshots share a one-second cache
-per workspace (16 cached workspaces, four concurrent collections). The gateway
-admits 16 unary requests (four per principal, eight per workspace), and 32 watches
-(four per principal, 16 per workspace). `RESOURCE_EXHAUSTED` means capacity or
-record/route/byte limits; `UNAVAILABLE` means storage or collection timeout.
-Watches recheck bearer credentials and membership every second. Allow one refresh
-interval for withdrawals; route lease expiry remains independently enforced.
+Both discovery RPCs return `FAILED_PRECONDITION` while the app listener is disabled.
+Use `openshell.v1.ServiceDiscovery` with `sandbox:read` and an explicit workspace
+or reader grant. Successful responses are complete replacements. Remove absent
+routes, preserve the hostname as TLS SNI/HTTP authority, and choose cache retention
+during API errors. Never turn an error into an empty replacement. `expires_at` is
+a consumer refresh hint, not permission for the supervisor to serve.
+
+Discovery joins acknowledged routes with current declarations and attachment
+identity. The version-header scan tracks cross-replica changes without rebuilding
+policy, provider or settings configuration. Each workspace caches only authority
+records referenced by its installations. An edit to one service does not
+withdraw unrelated services. For shared pools, check assignment generation,
+owner epoch and the acknowledged ready report against the returned Pod IP/app
+port. A missing member/session heartbeat alone does not withdraw the location.
+A confirmed takeover fences previous-owner boundary connections; sockets are not
+migrated. Verify unchanged workload identity and successful reconnection.
+
+Installation versions remain stable across control-session reconnects and
+unrelated configuration edits. Snapshot revisions can change as consumer freshness
+hints advance. There are at most 16 indexed workspaces and four concurrent
+refreshes; idle workers stop after five seconds and restart on demand. Reader
+cancellation does not cancel initial hydration. `UNAVAILABLE` includes storage,
+synchronization and index readiness failure; ready Pods do not establish healthy
+public ingress. Frames refresh on committed changes and authenticated peer
+notifications scoped to the affected workspace, with a 30-second recovery scan.
+Policy/provider-only pushes do not wake discovery indexes. Transient read errors
+retain synchronized inputs for incremental retry; cache-capacity overflow clears
+them. Refresh hints advance in memory.
+Unary limits remain 16 total,
+four per principal and eight per explicit workspace; watches default to 128 total,
+64 per principal and 16 per explicit workspace. `RESOURCE_EXHAUSTED` also covers
+record/route/byte limits. Watches recheck credentials/access each second and end
+after one minute; reconnect and relist.
 
 For incorrect public service URLs, inspect
 `[openshell.gateway].enable_gateway_service_routing` first. The Helm chart defaults it
@@ -2038,13 +2046,17 @@ certificates fail closed. `OU=discovery` remains restricted even without a grant
 configuration and takes precedence over `OU=operator`. Configured grants files
 are validated at startup; reload failures produce rate-limited diagnostics.
 Verify the projected grant file on every replica;
-propagation precedes the gateway's one-second refresh and bounded collection
+propagation precedes the gateway's one-second authorization and bounded collection
 rechecks. Do not replace a discovery identity with an operator certificate.
 Discovery requests explicitly select one workspace or all workspaces. A finite
 grant authorizes separate watches for each listed workspace; consumers combine
 their views. Check `openshell.gateway.auth.discovery.max_watches` (128) and
 `max_watches_per_principal` (64) against the subscription and consumer-replica
-counts on each gateway. All-workspaces has no 64-row ceiling, and platform
+counts on each gateway. Discovery is Experimental: upgrade gateways, supervisors,
+and consumers together when moving from leases to installation reports; mixed
+versions and rollback to the lease format are unsupported. Owner heartbeat renewal alone does not trigger a discovery scan. For `RESOURCE_EXHAUSTED`
+cache errors, check `max_workspace_cache_bytes` (64 MiB per workspace, at most 16
+cached workspaces) and gateway memory before raising it. All-workspaces has no 64-row ceiling, and platform
 consumers do not take per-tenant permits.
 Workspace users retain membership checks and cannot request platform scope.
 
@@ -2067,3 +2079,17 @@ fails or stalls. Check Entra egress, the federated
 credential, and PostgreSQL role mapping; do not suggest CLI login, node identity,
 or a password fallback. Sandbox ServiceAccounts must not carry gateway database
 federation. See the published gateway configuration documentation for setup.
+
+For installation acceptance failures, check the current attachment identity,
+configured declarations, trusted endpoint lookup and database latency. Endpoint
+resolution uses a metadata watch followed by a fresh GET with UID, labels and
+deletion checks. Watch errors and incomplete relists prevent new acceptance;
+they do not expire an already acknowledged attachment.
+
+Size supervisor app-listener connection budgets using
+`supervisor.app_listener.max_connections` (default 1024) and
+`max_connections_per_sandbox` (default 64). The Kubernetes driver and Helm chart
+pass both budgets to supervisors. Keep the per-sandbox budget positive and at
+most the listener-wide budget, and provide CPU, memory, and socket capacity for
+higher budgets. An explicit zero is passed through and rejected at startup,
+rather than silently replaced by a Helm default.

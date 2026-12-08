@@ -1185,11 +1185,30 @@ impl ConfigRuntime {
 }
 
 pub async fn run_policy_poll_loop(ctx: PolicyPollLoopContext) -> Result<()> {
-    let client = openshell_core::grpc_client::CachedOpenShellClient::connect_with_credentials(
-        &ctx.gateway,
-        ctx.extension_credentials.clone(),
-    )
-    .await?;
+    let mut backoff = Duration::from_secs(1);
+    let client = loop {
+        match crate::grpc_attempt(
+            "Configuration gateway connection",
+            openshell_core::grpc_client::CachedOpenShellClient::connect_with_credentials(
+                &ctx.gateway,
+                ctx.extension_credentials.clone(),
+            ),
+        )
+        .await
+        {
+            Ok(client) => break client,
+            Err(error) if crate::is_retryable_error(&error) => {
+                warn!(
+                    %error,
+                    retry_in_secs = backoff.as_secs(),
+                    "Configuration gateway connection failed; retrying"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(4));
+            }
+            Err(error) => return Err(error),
+        }
+    };
     run_policy_poll_loop_with_client(ctx, client).await
 }
 
@@ -1265,10 +1284,6 @@ async fn run_policy_poll_loop_with_client<C: PolicyGatewayClient>(
     client: C,
 ) -> Result<()> {
     let mut config_apply_rx = ctx.config_apply_rx.take();
-    let _app_configuration = ctx
-        .app_routes
-        .clone()
-        .map(crate::app_listener::Routes::configuration_guard);
     let (status_sender, status_receiver) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(run_policy_status_reporter(
         client.clone(),
@@ -1406,13 +1421,7 @@ async fn run_policy_poll_loop_with_client<C: PolicyGatewayClient>(
         }
     }
 
-    // Accepted configurations must renew app routes before their freshness
-    // lease expires, including when a gateway uses polling instead of push.
-    let interval = if ctx.app_routes.is_some() {
-        Duration::from_secs(ctx.interval_secs).min(Duration::from_secs(5))
-    } else {
-        Duration::from_secs(ctx.interval_secs)
-    };
+    let interval = Duration::from_secs(ctx.interval_secs);
     loop {
         if let Some(updates) = config_push_updates.as_ref() {
             config_push_enabled = *updates.borrow();
@@ -1421,14 +1430,6 @@ async fn run_policy_poll_loop_with_client<C: PolicyGatewayClient>(
             // The session's bootstrap supersedes a polled result that was
             // not reconciled yet.
             pending_result = None;
-            // A quiet push stream still has authenticated session freshness.
-            // Renew only installed, unexpired routes. Poll mode renews by
-            // successfully applying a complete configuration instead.
-            if ctx.supervisor_session_id.borrow().is_some()
-                && let Some(routes) = &ctx.app_routes
-            {
-                routes.renew();
-            }
             let delay = next_poll_delay(&ctx.extension_credentials, interval);
             tokio::select! {
                 changed = async {
@@ -3552,6 +3553,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_startup_recovers_when_gateway_becomes_available() {
+        let initial = settings_poll_result(
+            Some(proto_policy_fixture()),
+            1,
+            openshell_core::proto::PolicySource::Sandbox,
+        );
+        let (mut ctx, config_apply_tx, _push_tx) = push_session_poll_loop(&initial);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        ctx.gateway = ctx.gateway.with_url(format!("http://{address}"));
+        let task = tokio::spawn(run_policy_poll_loop(ctx));
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!task.is_finished(), "a refused connection must be retried");
+        assert!(!config_apply_tx.is_closed());
+
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let server = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_routes(tonic::service::Routes::default())
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+                .unwrap();
+        });
+        // This transport-only gateway rejects polls. A complete pushed
+        // configuration must still apply after the connection recovers.
+        let applied = deliver_update(
+            &config_apply_tx,
+            config_update("after-startup-retry", &initial),
+        )
+        .await;
+        assert_eq!(applied.outcome, i32::from(ConfigApplyOutcome::Applied));
+        assert!(!task.is_finished());
+
+        task.abort();
+        let _ = task.await;
+        assert!(config_apply_tx.is_closed());
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn push_session_stops_polling_after_startup() {
         let initial = settings_poll_result(
             Some(proto_policy_fixture()),
@@ -3575,7 +3618,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn app_listener_caps_polling_interval_without_changing_disabled_behavior() {
+    async fn app_listener_preserves_configured_polling_interval() {
         for listener_enabled in [false, true] {
             let initial = settings_poll_result(
                 Some(proto_policy_fixture()),
@@ -3600,7 +3643,7 @@ mod tests {
                 for _ in 0..8 {
                     tokio::task::yield_now().await;
                 }
-                let expected = 1 + if listener_enabled { step } else { step / 12 };
+                let expected = 1 + step / 12;
                 assert_eq!(
                     poll_calls.load(Ordering::SeqCst),
                     expected,

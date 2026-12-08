@@ -1292,6 +1292,7 @@ mod tests {
             base_url: Some("https://services.example.com".into()),
             enabled: true,
             port: 9443,
+            ..Default::default()
         };
         assert!(config.validate().is_ok());
         config.app_listener.common.port = config.boundary_port;

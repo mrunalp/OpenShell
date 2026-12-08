@@ -251,8 +251,12 @@ mod tests {
     // and the public/durable overlap remain unchanged.
     // The service backend HTTP version is part of both schemas. Legacy
     // endpoint records omit it and continue to use HTTP/1.1.
+    // Installation acknowledgements and peer discovery invalidation extend
+    // control protocols without changing durable schemas or discovery fields.
+    // The unused legacy lease message and envelope field are deprecated.
+    // Peer discovery notifications now carry an explicit workspace selector.
     const PUBLIC_RPC_SCHEMA_SHA256: &str =
-        "46c44f3cf489a18f9da6dcecf43a19418ff920945847c6535cdfb5976cb09116";
+        "2f980a92c00081b0166a8f157d859256f0d98777cc17d14cba93f40006c0d065";
     // The storage.v2 refresh root adds retired handles and the first mint's
     // provider revision. All fields from the prior root retain their wire tags.
     const DURABLE_SCHEMA_SHA256: &str =
@@ -820,7 +824,7 @@ mod tests {
                 overlap_hash.as_str(),
             ),
             (
-                (370, 32),
+                (371, 32),
                 (104, 23),
                 (88, 23),
                 PUBLIC_RPC_SCHEMA_SHA256,

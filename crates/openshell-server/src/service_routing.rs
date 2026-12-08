@@ -2326,6 +2326,7 @@ mod tests {
                 enabled: true,
                 port: 9443,
                 base_url: Some("https://apps.example.com".into()),
+                ..Default::default()
             };
             for workspace in ["default", "team-a"] {
                 for service in ["", "web"] {

@@ -2522,6 +2522,12 @@ Other drivers do not require these VM tools. A VM configuration table alone does
 
 ## Supervisor application listener
 
+Application ingress, service discovery, and installation reports are Experimental.
+The installation-report protocol replaces serving leases; upgrade gateways,
+supervisors, and discovery consumers together. Mixed lease/report versions and
+rollback to lease-based installations are unsupported. JWT and session
+credentials retain their existing validity and authorization requirements.
+
 Enable a separate application TLS listener for declared sandbox HTTP and
 WebSocket services. Application traffic reaches the supervisor directly and uses
 authentication supplied by your application or ingress edge. Gateway service
@@ -2537,10 +2543,20 @@ sandbox connection. [Expose long-running services](/how-it-works/sandboxes/overv
 enabled = true
 port = 9443
 base_url = "https://services.example.com"
+max_connections = 1024
+max_connections_per_sandbox = 64
 
 [openshell.drivers.kubernetes.sandbox_runtime.app_listener]
 tls_secret_name = "openshell-app-tls"
 ```
+
+`max_connections` bounds concurrent accepted TLS connections per supervisor
+listener and defaults to 1024. `max_connections_per_sandbox` bounds connections
+and concurrent backend relays for each sandbox and defaults to 64. Both must be
+positive, and the per-sandbox budget cannot exceed the listener budget. Size
+these budgets with CPU, memory, and socket capacity when increasing shared
+supervisor load. The Helm chart and Kubernetes driver pass them to supervisors.
+An explicit zero is rejected at startup; Helm does not replace it with a default.
 
 `base_url = "https://<domain>"` replaces `domain`. Remove the old key when
 updating an existing app-listener configuration.
@@ -2559,10 +2575,12 @@ The listener defaults to disabled, with port `8443` and no base URL. Port,
 the supervisor runtime and health ports. The common `port` controls both the
 listener and its Kubernetes endpoint.
 
-With the listener enabled, supervisors cap configuration polling delays at five
-seconds so healthy routes retain their 30-second freshness lease. Failed polls
-do not renew the lease; expiry closes affected application connections. Disabling
-the listener preserves the configured polling interval.
+Installed routes remain available while the supervisor owns the sandbox
+attachment. Gateway disconnects and failed configuration polls do not expire
+routes or close their application streams. Explicit route removal, sandbox
+stop/detach, rejected configuration, or an ownership change removes the affected
+routes. During an outage, the supervisor retains its last accepted configuration;
+a revocation it has not received takes effect after reconnection.
 
 If services disappear from discovery after a configuration change, check
 supervisor OCSF events named `App listener service routes rejected` for the
@@ -2608,25 +2626,18 @@ hostnames; older supervisors cannot serve the new hashed routes.
 The discovery API supplies accepted supervisor endpoints. Configure `base_url`
 to publish the application origin; otherwise CLI URLs retain the gateway path.
 
-Enabled supervisors report installed service routes through their authenticated
-gateway sessions. The gateway accepts only current configuration and ownership,
-resolves the supervisor endpoint through the compute driver, and expires
-installation evidence unless renewed. Reports do not establish application
-health or confirm that external ingress is ready. No additional reporting port
-or application credentials are required. Shared Kubernetes discovery selects the
-acknowledged pool owner's Pod IP and app port. The gateway revalidates the
-ownership term and live membership against shared storage. During takeover,
-old installations are withdrawn and the new endpoint appears only after the
-replacement installs the configuration. Application connections may need to
-reconnect; the sandbox workload and public URL remain unchanged.
+Enabled supervisors report installed service routes on change and reconnect, and
+retry until acknowledged. The gateway checks declarations and ownership and
+resolves the endpoint through the compute driver. Acknowledged routes have no
+serving-lease deadline. Reports do not establish application health or external
+ingress readiness, and require no additional reporting port or credentials.
 
-Shared listeners require both current configuration and a gateway-issued serving
-lease of at most fifteen seconds. Lease deadlines include queueing time; keep
-supervisor and gateway clocks synchronized. Loss of serving authority closes
-application streams even if configuration continues renewing. Under a partition,
-allow for pool membership failure detection before the last serving lease expires.
-Storage errors prevent lease renewal. Discovery expiry and serving expiry are
-separate from external ingress readiness.
+Shared Kubernetes discovery selects the acknowledged owner's Pod IP and app port.
+Publication checks the assignment, ownership epoch, runtime identity and ready
+acknowledgement. A missing control heartbeat does not itself remove that location.
+A confirmed ownership transition fences the old attachment at the sandbox
+boundary. Existing application connections may close during takeover, while the
+workload and public URL remain unchanged.
 
 Both discovery RPCs require `supervisor_app_listener.enabled = true`. When the
 listener is disabled, they return `FAILED_PRECONDITION` without collecting routes
@@ -2638,25 +2649,42 @@ one explicit workspace selector, `sandbox:read`, and workspace user access. Each
 response replaces the workspace route view and includes the hostname, supervisor
 TLS endpoint, installation version, and expiry. Preserve the hostname as TLS SNI
 and HTTP authority when routing directly to the endpoint. Remove absent routes
-and expire cached entries even during discovery errors. An API error does not
-mean the workspace has no routes. Watches end after one minute; reconnect and
+from successful replacements. `expires_at` is a refresh hint, not a supervisor
+serving deadline. Consumers choose cache retention during API errors; an error
+does not mean the workspace has no routes. Watches end after one minute; reconnect and
 relist when they end. Use [discovery reader grants](#discovery-reader-grants) for noninteractive route consumers.
 
-Discovery limits apply per gateway process: 1,000 installation records, 4,096
-routes, and 4 MiB per snapshot, with a ten-second collection timeout. Up to four
-collections and 16 unary requests run concurrently. Collections wait for a free
-slot within the ten-second timeout; unary requests are limited
-to four per principal and eight per workspace. Watches are limited to 32 total,
-four per principal, and 16 per workspace for explicit single-workspace queries. Finite and all-workspace queries use caller/global capacity independently of tenant-local quotas. Capacity and size limits return
+Discovery limits apply per gateway process: 4 MiB of installation payloads per
+workspace and 4 MiB per combined snapshot, with a ten-second request deadline.
+Installation and route counts have no fixed ceiling within these size bounds. Up to four
+background index refreshes and 16 unary requests run concurrently. Requests wait
+for a fresh index frame within that deadline; unary requests are limited
+to four per principal and eight per workspace. Watches default to 128 total,
+64 per principal, and 16 per workspace for explicit single-workspace queries. Finite and all-workspace queries use caller/global capacity independently of tenant-local quotas. Capacity and size limits return
 `RESOURCE_EXHAUSTED`; storage failures, configuration changes during collection,
 and timeouts return `UNAVAILABLE`; corrupt
 records return `INTERNAL`. Disabling the app listener returns `FAILED_PRECONDITION`.
 
-Consumers share a one-second collection cache, bounded to 16 workspaces. Cache reuse adds at most one refresh interval to collection freshness;
-cached routes never outlive their advertised expiry. Collections publish the
-latest accepted renewal for an unchanged, revalidated installation; the gateway
-does not create a new lease when serving discovery. Watches recheck bearer
-credentials and workspace access every second and terminate if either is lost.
+Discovery reads a maintained route index that joins declarations with installed
+attachment state without rebuilding policy or provider configuration. Committed
+routing changes invalidate only the affected workspace's view locally and on
+peer gateways. Policy/provider-only configuration pushes do not trigger discovery
+refreshes. Transient storage errors retain synchronized inputs for incremental
+retry, while failed reads still return errors rather than partial snapshots. A
+30-second recovery synchronization handles missed notifications. Refresh hints
+are generated in memory; supervisor serving does not depend on those hints or
+control-plane availability.
+
+Each gateway caches at most 16 workspace indexes. Each index accounts for up to
+`auth.discovery.max_workspace_cache_bytes` (64 MiB by default) across payloads,
+labels, and indexes, including undeployed declarations and referenced supervisor
+authority. Overflow returns `RESOURCE_EXHAUSTED`; increase the budget for larger
+workspaces while allowing memory for concurrent refreshes. Unused workers stop
+after five seconds. Initial hydration continues if a caller times out. Retry
+`UNAVAILABLE` while the index becomes ready; a request waits for invalidations
+known when it started, without waiting for later writes to stop.
+Watches recheck
+bearer credentials and workspace access every second and terminate if either is lost.
 OIDC token revocation follows the configured verifier's semantics; offline JWT
 verification cannot detect issuer-side revocation before token expiry.
 
@@ -2763,7 +2791,7 @@ authority on existing connections. Grant-file reads have a two-second deadline;
 watches recheck at one-second refreshes and after bounded collection. Allow up
 to sixteen seconds for collection and a backpressured watch to terminate, plus
 file propagation to each replica in the deployment's revocation bound. Missing or invalid files fail
-closed; consumers must independently expire cached routes during errors.
+closed; consumers choose cache retention during discovery errors.
 Certificates are also checked against their handshake-derived expiry.
 
 For rotation, add the replacement fingerprint, project the new certificate/key
@@ -2793,15 +2821,16 @@ All-workspace requests use principal/global capacity independently of
 per-workspace tenant quotas. Installation-record limits apply per workspace;
 route and response-size limits also apply to the combined view.
 
-Watch admission limits apply per gateway process:
+Discovery limits apply per gateway process:
 
 ```toml
 [openshell.gateway.auth.discovery]
 max_watches = 128
 max_watches_per_principal = 64
+max_workspace_cache_bytes = 67108864
 ```
 
-Both values must be positive. Size the budgets for the number of consumer
+All three values must be positive. Size the watch budgets for the number of consumer
 replicas multiplied by their workspace subscriptions, allowing for reconnects.
 Identities sharing a certificate share the per-principal budget. Unary snapshot
 requests and per-workspace tenant quotas retain separate admission budgets.

@@ -814,6 +814,8 @@ pub struct GatewayAuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DiscoveryLimits {
+    /// Maximum accounted object-index bytes per cached workspace.
+    pub max_workspace_cache_bytes: usize,
     pub max_watches: usize,
     pub max_watches_per_principal: usize,
 }
@@ -821,6 +823,7 @@ pub struct DiscoveryLimits {
 impl Default for DiscoveryLimits {
     fn default() -> Self {
         Self {
+            max_workspace_cache_bytes: 64 * 1024 * 1024,
             max_watches: 128,
             max_watches_per_principal: 64,
         }

@@ -1005,7 +1005,7 @@ impl SharedHost {
             app_router: self
                 .app_listener
                 .as_ref()
-                .map(crate::app_listener::HostHandle::leased_router),
+                .map(crate::app_listener::HostHandle::router),
             command: main_process.command,
             workdir: registration.workdir,
             timeout_secs: 0,

@@ -17,6 +17,7 @@ use hyper::body::Incoming;
 use hyper::rt::Executor as _;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use miette::{IntoDiagnostic, Result};
+use openshell_core::app_listener::AppListenerConfig;
 use openshell_core::grpc_client::SettingsPollResult;
 use openshell_core::proto::{SandboxServiceRoute, ServiceBackendHttpVersion};
 use openshell_isolation_interface::contract::{BoundaryDuplexStream, LoopbackTarget};
@@ -29,13 +30,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::sync::Mutex;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
-use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 
-const FRESHNESS: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_INSTANCE_CONNECTIONS: usize = 64;
 const MAX_HTTP2_STREAMS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +79,7 @@ pub struct Config {
     domain: String,
     certificate: PathBuf,
     key: PathBuf,
+    limits: Arc<AppListenerConfig>,
 }
 
 impl Config {
@@ -110,10 +109,25 @@ impl Config {
             ));
         };
         let address: SocketAddr = address.parse().into_diagnostic()?;
-        let listener = openshell_core::app_listener::AppListenerConfig {
+        let limit = |name: &str, default: usize| -> Result<usize> {
+            read(name).map_or(Ok(default), |value| {
+                value
+                    .parse()
+                    .map_err(|_| miette::miette!("{name} must be a positive integer"))
+            })
+        };
+        let listener = AppListenerConfig {
             enabled: true,
             port: address.port(),
             base_url: Some(base_url),
+            max_connections: limit(
+                "OPENSHELL_APP_MAX_CONNECTIONS",
+                AppListenerConfig::default().max_connections,
+            )?,
+            max_connections_per_sandbox: limit(
+                "OPENSHELL_APP_MAX_CONNECTIONS_PER_SANDBOX",
+                AppListenerConfig::default().max_connections_per_sandbox,
+            )?,
         };
         listener
             .validate()
@@ -124,6 +138,7 @@ impl Config {
             domain,
             certificate: certificate.into(),
             key: key.into(),
+            limits: Arc::new(listener),
         }))
     }
 
@@ -146,6 +161,7 @@ impl Config {
             listener,
             acceptor: TlsAcceptor::from(Arc::new(tls)),
             domain: self.domain,
+            limits: self.limits,
         })
     }
 }
@@ -155,8 +171,7 @@ struct Snapshot {
     routes: BTreeMap<String, SandboxServiceRoute>,
     generations: BTreeMap<String, u64>,
     next_generation: u64,
-    expires: Option<Instant>,
-    authority_expires: Option<Instant>,
+    installed: bool,
     workspace: String,
     configuration_instance_id: String,
     config_revision: u64,
@@ -169,8 +184,7 @@ impl Snapshot {
     fn suspend(&mut self) {
         self.routes.clear();
         self.generations.clear();
-        self.expires = None;
-        self.authority_expires = None;
+        self.installed = false;
         self.epoch = self.epoch.wrapping_add(1);
     }
 }
@@ -181,13 +195,13 @@ struct RouteToken {
     generation: u64,
 }
 
-/// Shared by policy reconciliation and ingress. Only accepted configuration
-/// refreshes this lease; route changes cannot restart or replace the workload.
+/// Installed allowlist for one attachment. Control-plane disconnection does not
+/// revoke it; route changes cannot restart or replace the workload.
 #[derive(Clone)]
 pub struct Routes {
     registration: Option<Arc<Registration>>,
-    requires_authority: bool,
     sender: watch::Sender<Snapshot>,
+    installation_updates: watch::Sender<()>,
     stopped: Arc<AtomicBool>,
     serving: Arc<AtomicBool>,
     #[cfg(test)]
@@ -204,82 +218,49 @@ impl Default for Routes {
     fn default() -> Self {
         Self {
             sender: watch::channel(Snapshot::default()).0,
+            installation_updates: watch::channel(()).0,
             stopped: Arc::new(AtomicBool::new(false)),
             serving: Arc::new(AtomicBool::new(false)),
             registration: None,
             #[cfg(test)]
             install_probe: None,
-            requires_authority: false,
         }
-    }
-}
-
-pub(crate) struct ConfigurationGuard(Routes);
-impl Drop for ConfigurationGuard {
-    fn drop(&mut self) {
-        self.0.suspend();
     }
 }
 
 impl Routes {
     pub(crate) fn installation_source(&self) -> openshell_core::app_listener::InstallationSource {
         let routes = self.clone();
-        Arc::new(move |duration| {
-            let snapshot = routes.sender.borrow();
-            if routes.stopped.load(Ordering::Acquire)
-                || !routes.serving.load(Ordering::Acquire)
-                || snapshot.expires.is_none_or(|expiry| {
-                    expiry.saturating_duration_since(Instant::now()) < duration
-                })
-            {
-                return openshell_core::proto::SupervisorServiceAdvertisement::default();
-            }
-            drop(snapshot);
-            if routes.requires_authority {
-                routes.sender.send_modify(|snapshot| {
-                    if snapshot
-                        .authority_expires
-                        .is_none_or(|expiry| expiry <= Instant::now())
-                    {
-                        // A later lease cannot revive a stream that already lost authority.
-                        snapshot.epoch = snapshot.epoch.wrapping_add(1);
-                    }
-                    snapshot.authority_expires = Some(Instant::now() + duration);
-                });
-            }
-            let snapshot = routes.sender.borrow();
-            openshell_core::proto::SupervisorServiceAdvertisement {
-                service_domain: routes
-                    .registration
-                    .as_ref()
-                    .map_or_else(String::new, |registration| {
-                        registration.router.domain.clone()
-                    }),
-                configuration_instance_id: snapshot.configuration_instance_id.clone(),
-                config_revision: snapshot.config_revision,
-                routes: snapshot.routes.values().cloned().collect(),
-                ..Default::default()
-            }
-        })
-    }
-
-    pub(crate) fn configuration_guard(self) -> ConfigurationGuard {
-        ConfigurationGuard(self)
-    }
-
-    fn serving_expiry(&self, snapshot: &Snapshot) -> Option<Instant> {
-        let config = snapshot.expires?;
-        if self.requires_authority {
-            Some(config.min(snapshot.authority_expires?))
-        } else {
-            Some(config)
-        }
+        openshell_core::app_listener::InstallationSource::new(
+            Arc::new(move || {
+                let snapshot = routes.sender.borrow();
+                if routes.stopped.load(Ordering::Acquire)
+                    || !routes.serving.load(Ordering::Acquire)
+                    || !snapshot.installed
+                {
+                    return openshell_core::proto::SupervisorServiceAdvertisement::default();
+                }
+                openshell_core::proto::SupervisorServiceAdvertisement {
+                    service_domain: routes
+                        .registration
+                        .as_ref()
+                        .map_or_else(String::new, |registration| {
+                            registration.router.domain.clone()
+                        }),
+                    configuration_instance_id: snapshot.configuration_instance_id.clone(),
+                    config_revision: snapshot.config_revision,
+                    routes: snapshot.routes.values().cloned().collect(),
+                    ..Default::default()
+                }
+            }),
+            self.installation_updates.subscribe(),
+        )
     }
 
     fn valid(&self, route: &SandboxServiceRoute, token: RouteToken) -> bool {
         let snapshot = self.sender.borrow();
-        self.serving_expiry(&snapshot)
-            .is_some_and(|expiry| expiry > Instant::now())
+        !self.stopped.load(Ordering::Acquire)
+            && snapshot.installed
             && snapshot.epoch == token.epoch
             && snapshot.generations.get(&route.name) == Some(&token.generation)
             && snapshot.routes.get(&route.name) == Some(route)
@@ -336,14 +317,15 @@ impl Routes {
             let snapshot = self.sender.borrow();
             snapshot.routes != routes || snapshot.rejection.is_some()
         };
+        let advertisement_changed = {
+            let snapshot = self.sender.borrow();
+            changed
+                || !snapshot.installed
+                || snapshot.workspace != result.workspace
+                || snapshot.configuration_instance_id != result.configuration_instance_id
+                || snapshot.config_revision != result.config_revision
+        };
         self.sender.send_modify(|snapshot| {
-            // Renewal after a lapse cannot revive a connection whose lease expired.
-            if snapshot
-                .expires
-                .is_some_and(|expiry| expiry <= Instant::now())
-            {
-                snapshot.epoch = snapshot.epoch.wrapping_add(1);
-            }
             let generations = routes
                 .iter()
                 .map(|(name, route)| {
@@ -371,8 +353,11 @@ impl Routes {
             snapshot.rejection = None;
             snapshot.routes = routes;
             snapshot.generations = generations;
-            snapshot.expires = Some(Instant::now() + FRESHNESS);
+            snapshot.installed = true;
         });
+        if advertisement_changed {
+            self.installation_updates.send_replace(());
+        }
         if changed {
             ocsf_emit!(
                 ConfigStateChangeBuilder::new(crate::ocsf_ctx())
@@ -401,6 +386,7 @@ impl Routes {
                 changed = true;
             }
         });
+        self.installation_updates.send_replace(());
         if changed {
             let mut event = ConfigStateChangeBuilder::new(crate::ocsf_ctx())
                 .severity(SeverityId::Low)
@@ -423,24 +409,9 @@ impl Routes {
         }
     }
 
-    /// Renew only already installed routes while a live push session supplies
-    /// freshness. A rejected configuration is suspended and cannot be revived.
-    pub(crate) fn renew(&self) {
-        if self.stopped.load(Ordering::Acquire) {
-            return;
-        }
-        self.sender.send_modify(|snapshot| {
-            if snapshot
-                .expires
-                .is_some_and(|expiry| expiry > Instant::now())
-            {
-                snapshot.expires = Some(Instant::now() + FRESHNESS);
-            }
-        });
-    }
-
     pub(crate) fn suspend(&self) {
         self.sender.send_modify(Snapshot::suspend);
+        self.installation_updates.send_replace(());
     }
 
     fn resolve(
@@ -451,7 +422,7 @@ impl Routes {
     ) -> Option<(SandboxServiceRoute, RouteToken)> {
         let encoded = sni.strip_suffix(&format!(".{domain}"))?;
         let snapshot = self.sender.borrow();
-        if self.serving_expiry(&snapshot)? <= Instant::now() {
+        if self.stopped.load(Ordering::Acquire) || !snapshot.installed {
             return None;
         }
         let service = if let Some(route) = snapshot.routes.values().find(|route| {
@@ -475,26 +446,9 @@ impl Routes {
     async fn revoked(&self, route: &SandboxServiceRoute, token: RouteToken) {
         let mut receiver = self.sender.subscribe();
         loop {
-            let expiry = {
-                let snapshot = receiver.borrow_and_update();
-                if snapshot.epoch != token.epoch
-                    || snapshot.generations.get(&route.name) != Some(&token.generation)
-                    || snapshot.routes.get(&route.name) != Some(route)
-                {
-                    return;
-                }
-                let Some(expiry) = self.serving_expiry(&snapshot) else {
-                    return;
-                };
-                expiry
-            };
-            tokio::select! {
-                () = tokio::time::sleep_until(expiry) => {
-                    // A renewal and the old timer can both become ready before
-                    // this task is polled. Check the current lease before closing.
-                    if !self.valid(route, token) { return; }
-                },
-                result = receiver.changed() => if result.is_err() { return; },
+            drop(receiver.borrow_and_update());
+            if !self.valid(route, token) || receiver.changed().await.is_err() {
+                return;
             }
         }
     }
@@ -504,6 +458,7 @@ pub struct BoundListener {
     listener: tokio::net::TcpListener,
     acceptor: TlsAcceptor,
     domain: String,
+    limits: Arc<AppListenerConfig>,
 }
 
 /// Host-level dispatcher. It never shares a sandbox connector or policy
@@ -511,7 +466,7 @@ pub struct BoundListener {
 #[derive(Clone, Default)]
 pub struct Router {
     domain: String,
-    requires_authority: bool,
+    limits: Arc<AppListenerConfig>,
     registrations: Arc<Mutex<BTreeMap<String, mpsc::Sender<Accepted>>>>,
 }
 
@@ -640,14 +595,6 @@ impl HostHandle {
     pub fn router(&self) -> Router {
         self.router.clone()
     }
-
-    /// Shared members require short gateway-issued ownership leases as well as
-    /// accepted configuration; configuration renewal alone cannot extend service.
-    pub(crate) fn leased_router(&self) -> Router {
-        let mut router = self.router.clone();
-        router.requires_authority = true;
-        router
-    }
 }
 
 impl Drop for HostHandle {
@@ -660,6 +607,7 @@ pub struct InstanceListener {
     pub(crate) routes: Routes,
     receiver: mpsc::Receiver<Accepted>,
     domain: String,
+    limits: Arc<AppListenerConfig>,
 }
 
 pub struct Handle {
@@ -685,7 +633,7 @@ impl Router {
                 "app listener requires a canonical sandbox name"
             ));
         }
-        let (sender, receiver) = mpsc::channel(16);
+        let (sender, receiver) = mpsc::channel(self.limits.max_connections_per_sandbox);
         let registration = Arc::new(Registration {
             router: self.clone(),
             sandbox: sandbox.to_string(),
@@ -696,11 +644,11 @@ impl Router {
         Ok(InstanceListener {
             routes: Routes {
                 registration: Some(registration),
-                requires_authority: self.requires_authority,
                 ..Default::default()
             },
             receiver,
             domain: self.domain.clone(),
+            limits: self.limits.clone(),
         })
     }
 }
@@ -710,11 +658,12 @@ impl BoundListener {
     pub fn start(self) -> HostHandle {
         let router = Router {
             domain: self.domain.clone(),
+            limits: self.limits.clone(),
             ..Default::default()
         };
         let dispatch = router.clone();
         let task = tokio::spawn(async move {
-            let permits = Arc::new(Semaphore::new(1024));
+            let permits = Arc::new(Semaphore::new(self.limits.max_connections));
             let mut connections = JoinSet::new();
             loop {
                 tokio::select! {
@@ -760,12 +709,13 @@ impl InstanceListener {
     /// identity even when multiple sandboxes share one listener process.
     pub(crate) fn start(mut self, connector: Arc<BoundaryLoopbackConnector>) -> Handle {
         self.routes.serving.store(true, Ordering::Release);
+        self.routes.installation_updates.send_replace(());
         let retained_routes = self.routes.clone();
         let task = tokio::spawn(async move {
             let routes = self.routes.clone();
-            let permits = Arc::new(Semaphore::new(MAX_INSTANCE_CONNECTIONS));
+            let permits = Arc::new(Semaphore::new(self.limits.max_connections_per_sandbox));
             // Multiplexed requests share the previous per-instance relay budget.
-            let relays = Arc::new(Semaphore::new(MAX_INSTANCE_CONNECTIONS));
+            let relays = Arc::new(Semaphore::new(self.limits.max_connections_per_sandbox));
             let mut connections = JoinSet::new();
             ocsf_emit!(
                 AppLifecycleBuilder::new(crate::ocsf_ctx())
@@ -784,7 +734,7 @@ impl InstanceListener {
                         let Some(sni) = tls.get_ref().1.server_name().map(str::to_ascii_lowercase) else { continue; };
                         let prefix = routes.registration.as_ref().expect("instance registration").prefix.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                         let Some((route, token)) = routes.resolve(&sni, &prefix, &self.domain) else {
-                            emit_denial("App listener unknown or expired SNI route"); continue;
+                            emit_denial("App listener unknown SNI route"); continue;
                         };
                         let routes = routes.clone();
                         let connector = connector.clone();
@@ -1233,134 +1183,63 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
-    #[test]
-    fn installation_evidence_requires_a_serving_instance_and_sufficient_freshness() {
+    #[tokio::test]
+    async fn installation_snapshots_follow_the_running_attachment() {
         let routes = Routes::default();
-        let source = routes.installation_source();
+        let mut source = routes.installation_source();
         let route = SandboxServiceRoute {
-            endpoint_id: "endpoint".into(),
+            endpoint_id: "ep".into(),
             name: "web".into(),
             target_port: 8080,
-            authorization_mode: 1,
             resource_version: 1,
-            application_hostname: String::new(),
-            backend_http_version: 0,
-        };
-        let mut config = installed(vec![route.clone()]);
-        config.config_revision = 42;
-        config.configuration_instance_id = "generation-a".into();
-        routes.install(&config);
-        assert!(source(Duration::from_secs(15)).routes.is_empty());
-        routes.serving.store(true, Ordering::Release);
-        let report = source(Duration::from_secs(15));
-        assert_eq!(report.routes, vec![route]);
-        assert_eq!(report.config_revision, 42);
-        assert_eq!(report.configuration_instance_id, "generation-a");
-        routes.sender.send_modify(|snapshot| {
-            snapshot.expires = Some(Instant::now() + Duration::from_secs(5));
-        });
-        assert!(source(Duration::from_secs(15)).routes.is_empty());
-        routes.renew();
-        assert!(!source(Duration::from_secs(15)).routes.is_empty());
-        routes.suspend();
-        routes.renew();
-        assert!(source(Duration::from_secs(15)).routes.is_empty());
-        routes.install(&config);
-        routes.stopped.store(true, Ordering::Release);
-        assert!(source(Duration::from_secs(15)).routes.is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn queued_authority_renewal_preserves_stream_until_current_expiry() {
-        // Exercise selection with both the old timer and renewal notification
-        // ready, without letting the stream task observe the renewal early.
-        for _ in 0..64 {
-            let routes = Routes {
-                requires_authority: true,
-                ..Default::default()
-            };
-            routes.serving.store(true, Ordering::Release);
-            let route = SandboxServiceRoute {
-                endpoint_id: "endpoint".into(),
-                name: "web".into(),
-                target_port: 8080,
-                authorization_mode: 1,
-                resource_version: 1,
-                application_hostname: String::new(),
-                backend_http_version: 0,
-            };
-            routes.install(&installed(vec![route.clone()]));
-            let source = routes.installation_source();
-            source(Duration::from_secs(15));
-            let (_, token) = routes
-                .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
-                .unwrap();
-            let revoked = routes.revoked(&route, token);
-            tokio::pin!(revoked);
-            assert!(futures::poll!(&mut revoked).is_pending());
-            tokio::time::advance(Duration::from_secs(10)).await;
-            source(Duration::from_secs(15));
-            tokio::time::advance(Duration::from_secs(6)).await;
-            assert!(routes.valid(&route, token));
-            assert!(futures::poll!(&mut revoked).is_pending());
-            tokio::time::advance(Duration::from_secs(10)).await;
-            assert!(!routes.valid(&route, token));
-            assert!(futures::poll!(&mut revoked).is_ready());
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shared_authority_expires_despite_config_renewal_and_fences_old_streams() {
-        let routes = Routes {
-            requires_authority: true,
             ..Default::default()
         };
+        let config = installed(vec![route.clone()]);
+        routes.install(&config);
+        assert!(
+            source.snapshot().routes.is_empty(),
+            "not serving before attachment start"
+        );
         routes.serving.store(true, Ordering::Release);
+        routes.installation_updates.send_replace(());
+        source.changed().await.unwrap();
+        assert_eq!(source.snapshot().routes, vec![route]);
+        routes.stopped.store(true, Ordering::Release);
+        routes.suspend();
+        source.changed().await.unwrap();
+        assert!(source.snapshot().routes.is_empty());
+        routes.install(&config);
+        assert!(
+            source.snapshot().routes.is_empty(),
+            "a stopped attachment cannot revive"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_control_outage_does_not_expire_routes_or_revoke_current_streams() {
+        let routes = Routes::default();
         let route = SandboxServiceRoute {
-            endpoint_id: "endpoint".into(),
+            endpoint_id: "ep".into(),
             name: "web".into(),
             target_port: 8080,
-            authorization_mode: 1,
             resource_version: 1,
-            application_hostname: String::new(),
-            backend_http_version: 0,
+            ..Default::default()
         };
         routes.install(&installed(vec![route.clone()]));
-        assert!(
-            routes
-                .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
-                .is_none()
-        );
-        let source = routes.installation_source();
-        assert_eq!(source(Duration::from_secs(15)).routes, vec![route.clone()]);
         let (_, token) = routes
             .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
             .unwrap();
-        tokio::time::advance(Duration::from_secs(10)).await;
-        routes.renew();
+        tokio::time::advance(Duration::from_mins(5)).await;
         assert!(routes.valid(&route, token));
-        tokio::time::advance(Duration::from_secs(6)).await;
-        assert!(!routes.valid(&route, token));
         assert!(
-            routes
-                .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
-                .is_none()
+            tokio::time::timeout(Duration::from_millis(1), routes.revoked(&route, token))
+                .await
+                .is_err()
         );
+        routes.install(&installed(Vec::new()));
         tokio::time::timeout(Duration::from_secs(1), routes.revoked(&route, token))
             .await
             .unwrap();
-        source(Duration::from_secs(15));
-        assert!(
-            !routes.valid(&route, token),
-            "renewal cannot revive a prior stream"
-        );
-        assert!(
-            routes
-                .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
-                .is_some()
-        );
-        routes.suspend();
-        assert!(source(Duration::from_secs(15)).routes.is_empty());
     }
 
     #[test]
@@ -1392,6 +1271,20 @@ mod tests {
             .unwrap();
         assert_eq!(configured.address.port(), 9443);
         assert_eq!(configured.domain, "services.example.com");
+        assert_eq!(configured.limits.max_connections, 1024);
+        assert_eq!(configured.limits.max_connections_per_sandbox, 64);
+        values.insert("OPENSHELL_APP_MAX_CONNECTIONS", "16384");
+        values.insert("OPENSHELL_APP_MAX_CONNECTIONS_PER_SANDBOX", "256");
+        let configured = Config::from_values(|name| values.get(name).map(ToString::to_string))
+            .unwrap()
+            .unwrap();
+        assert_eq!(configured.limits.max_connections, 16384);
+        assert_eq!(configured.limits.max_connections_per_sandbox, 256);
+        for invalid in ["0", "-1", "invalid", "20000"] {
+            values.insert("OPENSHELL_APP_MAX_CONNECTIONS_PER_SANDBOX", invalid);
+            assert!(Config::from_values(|name| values.get(name).map(ToString::to_string)).is_err());
+        }
+        values.insert("OPENSHELL_APP_MAX_CONNECTIONS_PER_SANDBOX", "256");
         values.remove("OPENSHELL_APP_TLS_KEY");
         assert!(Config::from_values(|name| values.get(name).map(ToString::to_string)).is_err());
         assert!(
@@ -1516,7 +1409,7 @@ mod tests {
             assert!(!event.to_string().contains("unvalidated-error-details"));
             let snapshot = instance.routes.sender.borrow();
             assert!(snapshot.routes.is_empty());
-            assert!(snapshot.expires.is_none());
+            assert!(!snapshot.installed);
             drop(snapshot);
             if reason == InstallRejection::HostnameInUse {
                 assert!(
@@ -1703,6 +1596,7 @@ mod tests {
             domain: "svc.openshell.internal".into(),
             certificate: cert_path,
             key: key_path,
+            limits: Arc::default(),
         };
         let bound = config.bind().unwrap();
         let address = bound.listener.local_addr().unwrap();
@@ -2077,7 +1971,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn push_freshness_renews_live_routes_but_cannot_revive_rejected_routes() {
+    async fn installed_routes_survive_without_renewal_and_rejection_revokes_them() {
         let routes = Routes::default();
         let route = SandboxServiceRoute {
             endpoint_id: "ep".into(),
@@ -2091,7 +1985,6 @@ mod tests {
         routes.install(&installed(vec![route.clone()]));
         for _ in 0..10 {
             tokio::time::advance(Duration::from_secs(5)).await;
-            routes.renew();
         }
         assert!(
             routes
@@ -2101,7 +1994,7 @@ mod tests {
         let mut rejected = installed(vec![route]);
         rejected.configuration_admitted = false;
         routes.install(&rejected);
-        routes.renew();
+
         assert!(
             routes
                 .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
@@ -2196,7 +2089,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn withdrawn_and_expired_routes_never_dial_boundary() {
+    async fn withdrawn_and_suspended_routes_never_dial_boundary() {
         let f = fixture();
         let (_, old_token) = f
             .routes
@@ -2212,7 +2105,7 @@ mod tests {
         .await
         .unwrap();
         f.routes.sender.send_modify(|snapshot| {
-            snapshot.expires = Some(Instant::now() - Duration::from_secs(1));
+            snapshot.suspend();
         });
         assert!(request(&f, HOST, HOST, "").await.is_empty());
         f.routes.suspend();
@@ -2396,7 +2289,7 @@ mod tests {
         rejected.configuration_error = "candidate configuration rejected".into();
         f.routes.install(&rejected);
         // A live push session must not renew rejected configuration.
-        f.routes.renew();
+
         assert!(request(&f, HOST, HOST, "").await.is_empty());
         echo(&mut unaffected_ws, "peer survives rejection").await;
 
@@ -2451,7 +2344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn coalesced_recreation_and_lease_lapse_cannot_revive_old_streams() {
+    async fn coalesced_recreation_and_suspension_cannot_revive_old_streams() {
         let f = fixture();
         let (_, original) = f
             .routes
@@ -2469,7 +2362,7 @@ mod tests {
             .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
             .unwrap();
         f.routes.sender.send_modify(|snapshot| {
-            snapshot.expires = Some(Instant::now() - Duration::from_secs(1));
+            snapshot.suspend();
         });
         f.routes.install(&installed(vec![f.route.clone()]));
         tokio::time::timeout(Duration::from_secs(1), f.routes.revoked(&f.route, renewed))

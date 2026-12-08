@@ -74,7 +74,7 @@ service ComputeDriver {
   rpc DeleteWorkspace(DeleteWorkspaceRequest) returns (DeleteWorkspaceResponse);
 }
 
-// Optional application-endpoint resolution on the same driver endpoint.
+// Experimental: optional application-endpoint resolution on the same driver endpoint.
 // Drivers without this service return UNIMPLEMENTED; the baseline trait is unchanged.
 service ComputeDriverAppEndpoints {
   // Resolve the current supervisor application listener independently of sandbox
@@ -490,7 +490,7 @@ message ResolveSupervisorAppEndpointResponse {
   SupervisorAppEndpoint supervisor_app_endpoint = 2;
 }
 
-// Driver-owned app endpoint; absent when unsupported or not safely resolvable.
+// Experimental: driver-owned app endpoint; absent when unsupported or not safely resolvable.
 message SupervisorAppEndpoint {
   string host = 1;
   uint32 port = 2;
