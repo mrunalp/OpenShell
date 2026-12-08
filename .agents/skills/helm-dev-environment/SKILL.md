@@ -510,24 +510,15 @@ The separate `docker-updates` testkit suite qualifies the full Docker path
 through an owned mTLS gateway, including SSH exec, image replacement, restart,
 credential-publication repair and deletion. Follow
 `tests/suites/features/docker-updates/README.md`; the wrapper's
-`OPENSHELL_E2E_DOCKER_IMAGE_UPDATES=1` opts in only its fresh gateway and refuses
-an existing endpoint. On Docker Desktop without host networking, select the
-documented bridge override rather than changing engine settings.
+`OPENSHELL_E2E_DOCKER_IMAGE_UPDATES=1` configures a fresh gateway with Docker
+workspace persistence and refuses an existing endpoint. On Docker Desktop without
+host networking, select the documented bridge override rather than changing
+engine settings.
 
-Image updates default to disabled outside test fixtures. The e2e wrapper opts
-in only for a fresh gateway fixture that it owns; set
-`OPENSHELL_E2E_KUBE_IMAGE_UPDATES=0` to prevent that opt-in. Do not propagate
-activation to an existing shared gateway or enable it during a mixed-version
-rollout. For manual testing, follow the retirement and activation checklist in
-`docs/kubernetes/high-availability.mdx` before setting
-`gatewayConfig: {"openshell.gateway": {enable_sandbox_updates: true}}`.
-The gateway process equivalents are `--enable-sandbox-updates true` and
-`OPENSHELL_ENABLE_SANDBOX_UPDATES=true`. Retire every old process and Job,
-settle outstanding driver work, prevent old binaries returning, and do not
-treat PostgreSQL connection markers or membership TTL expiry as retirement
-proof. SQLite testing supports one gateway process only. Image-update clients
-must call the separate `SandboxUpdates` service on the existing gateway
-listener, not add a method to the baseline `OpenShell` service or inspect new
+Sandbox updates do not require a gateway setting. For mixed-version deployments,
+follow the [upgrade and rollback guidance](../../../docs/kubernetes/high-availability.mdx#sandbox-update-upgrades-and-rollbacks).
+Image-update clients must call the separate `SandboxUpdates` service on the
+existing gateway listener, not add a method to the baseline `OpenShell` service or inspect new
 public `SandboxStatus` image fields. Resume a pending operation with
 `SandboxUpdates.UpdateSandbox`, the current resource version, and no selected
 fields, following the documented request-ID semantics.

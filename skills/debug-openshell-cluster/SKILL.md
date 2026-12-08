@@ -292,10 +292,10 @@ See [gateway configuration](https://docs.nvidia.com/openshell/latest/how-it-work
 
 ### Step 4: Check Docker-Backed Gateways
 
-For stopped workload image updates, check both Docker `persist_workspace` and
-gateway `enable_sandbox_updates`. Only newly created persistent `/sandbox`
-workspaces support image-only changes; cached images must retain non-root
-UID/GID and declare no volumes. An interrupted accepted update can temporarily
+For stopped workload image updates, check Docker `persist_workspace`. Only
+newly created persistent `/sandbox` workspaces support image-only changes;
+cached images must retain non-root UID/GID and declare no volumes. An accepted
+update that is interrupted can temporarily
 have no workload container. Retry the same gateway operation before Start; do
 not treat that gap as an orphan or delete its volumes. The private driver update
 record can contain environment and bootstrap material: do not export it in logs
@@ -1716,33 +1716,16 @@ network supervisor logs for CONNECT and upstream-proxy decisions:
 kubectl -n <sandbox-namespace> logs pod/<supervisor-pod> --tail=200 | grep -Ei 'upstream|connect|proxy'
 ```
 
-#### Sandbox image-update activation and recovery
+#### Sandbox update compatibility and recovery
 
 `openshell.v1.SandboxUpdates/UpdateSandbox` uses the existing authenticated
-gateway listener and defaults to disabled. Check the effective
-`[openshell.gateway] enable_sandbox_updates` value and its overrides,
-`--enable-sandbox-updates true` or
-`OPENSHELL_ENABLE_SANDBOX_UPDATES=true`. Canonical Helm values use:
+gateway listener. On PostgreSQL, check that live gateway members advertise
+sandbox-update protocol 1 if a compute update fails the compatibility check.
+Malformed or truncated membership reads also reject compute updates. Membership
+expiry does not prove a gateway has stopped. Follow the
+[upgrade and rollback guidance](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#sandbox-update-upgrades-and-rollbacks).
 
-```yaml
-gatewayConfig:
-  "openshell.gateway":
-    enable_sandbox_updates: true
-```
-
-Do not enable the flag to work around an error. It attests that all incompatible
-gateways, including unregistered processes and Jobs, have been drained and
-retired, their outstanding driver operations have settled, and old binaries
-cannot return through rollout or rollback configurations. Keep it false during
-a rolling upgrade. SQLite supports one gateway process, not shared-file HA.
-
-On PostgreSQL, fresh gateway membership must advertise sandbox-update protocol 1;
-malformed or truncated membership reads fail closed. Administrative, monitoring,
-and backup connections do not block updates, and custom `application_name` values
-are preserved. Membership expiry does not prove a gateway has stopped. Follow the
-[activation checklist](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#activate-sandbox-updates).
-
-The gateway retries accepted updates automatically, even with new updates disabled.
+The gateway retries accepted updates automatically.
 Repeated automatic failures back off up to 15 minutes per gateway. Replicas retry
 independently, and restarting a gateway resets its delay. Recovery warnings include
 the attempt count and retry delay.

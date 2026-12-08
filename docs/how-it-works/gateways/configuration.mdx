@@ -332,9 +332,6 @@ metrics_bind_address  = "0.0.0.0:9090"
 
 log_level             = "info"
 
-# Activate only after retiring incompatible gateways and outstanding driver work.
-enable_sandbox_updates = false
-
 # Activate only after every gateway that can serve traffic supports workspace secrets.
 enable_workspace_secrets = false
 # Let mTLS operators read workspace secret values.
@@ -739,43 +736,19 @@ until callers request a fresh URL.
 
 ## Sandbox Updates
 
-`[openshell.gateway] enable_sandbox_updates` defaults to `false`. It gates
-the separate `openshell.v1.SandboxUpdates/UpdateSandbox` RPC on the existing
-gateway listener. It gates image, command, environment, label, and annotation
-updates for stopped sandboxes. Upgrade every gateway before activation.
-Disabling the flag stops new updates; accepted updates still recover automatically.
-The equivalent gateway process flag and environment variable
-are `--enable-sandbox-updates true` and
-`OPENSHELL_ENABLE_SANDBOX_UPDATES=true`.
+[Stopped sandbox updates](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox)
+do not require an opt-in. The gateway still accepts these deprecated inputs
+but ignores their values:
 
-Enable it only after completing the
-[activation checklist](/kubernetes/high-availability#activate-sandbox-updates).
-Setting it to `true` attests that every gateway that can write the database is
-compatible and incompatible gateways cannot return. Keep it false throughout a
-rolling upgrade, including while outstanding operations from retired gateways
-settle. Gateway membership checks fail closed but do not prove retirement. PostgreSQL
-administrative and monitoring sessions do not block updates; connection
-`application_name` settings are preserved.
+- `enable_sandbox_updates` in `[openshell.gateway]`, including when rendered
+  from `gatewayConfig` under `openshell.gateway` in Helm values.
+- The `--enable-sandbox-updates` gateway process flag.
+- The `OPENSHELL_ENABLE_SANDBOX_UPDATES` environment variable.
 
-For a schema-v2 file, set:
-
-```toml
-[openshell.gateway]
-enable_sandbox_updates = true
-```
-
-The canonical Helm values form uses a dotted table key:
-
-```yaml
-gatewayConfig:
-  "openshell.gateway":
-    enable_sandbox_updates: true
-```
-
-This is not an automatic mixed-version migration switch. Do not downgrade while
-an image update is pending or retained sandboxes require the private image
-revision protocol. SQLite supports one gateway process only; activation attests
-that the previous process has stopped, not that sharing a SQLite file enables HA.
+An explicit `false` in the gateway TOML logs a warning at startup. An omitted
+key or `true` is silent, and the flag and environment variable never warn.
+For mixed-version deployments, follow the
+[sandbox update upgrade and rollback guidance](/kubernetes/high-availability#sandbox-update-upgrades-and-rollbacks).
 
 ## Workspace Secrets
 
@@ -2055,7 +2028,7 @@ image_pull_policy  = "if_not_present"
 # Value assigned to the openshell.sandbox_namespace label on sandbox containers.
 sandbox_label      = "docker-dev"
 # Opt in newly created /sandbox workspaces to driver-owned persistent storage.
-# Does not migrate existing workspaces. Updates also need enable_sandbox_updates.
+# Does not migrate existing workspaces.
 persist_workspace = false
 # host (default) or bridge networking for the supervisor.
 # Operator-owned; sandbox driver config cannot override this choice.
@@ -2106,8 +2079,7 @@ using the default `/sandbox` directory receive a driver-owned local volume.
 Stop/start retains its data; deleting the sandbox removes the owned volume.
 Custom working directories and image-declared volumes overlapping `/sandbox`
 are rejected. Existing writable-layer workspaces remain unchanged. The driver
-advertises image-only updates for persistent workspaces; the gateway also
-requires `enable_sandbox_updates` before accepting them. See
+supports image-only updates for persistent workspaces. See
 [stopped sandbox image updates](/how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox)
 for the supported image layout and update sequence.
 

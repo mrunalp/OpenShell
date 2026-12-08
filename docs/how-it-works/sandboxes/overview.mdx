@@ -1073,8 +1073,7 @@ longer need its retained state.
 
 To change the configuration of a retained `Completed` or `Error/MainProcessFailed`
 sandbox, run `sandbox stop` first. Stop cleans up compute and moves the sandbox
-to `Stopped`, preserving its exit code until the next start. This stop behavior
-also applies when sandbox updates are disabled.
+to `Stopped`, preserving its exit code until the next start.
 
 If the terminal sandbox's compute resource is already gone, stop succeeds and
 preserves its terminal phase and exit code. Configuration updates require a
@@ -1094,10 +1093,9 @@ changes for newly created persistent `/sandbox` workspaces. Metadata-only update
 work with every compute driver. There is no
 `sandbox update` CLI command or curated SDK update method.
 
-Image updates default to disabled. Ask the operator to complete the
-[compatible deployment rollout](/kubernetes/high-availability#activate-sandbox-updates)
-before enabling `enable_sandbox_updates` in the
-[gateway configuration](/how-it-works/gateways/configuration#sandbox-updates).
+For mixed-version deployments, follow the
+[upgrade and rollback guidance](/kubernetes/high-availability#sandbox-update-upgrades-and-rollbacks)
+before updating sandbox compute configuration.
 
 The update preserves the sandbox ID and persistent workspace. Kubernetes retains
 its custom resource and persistent volume claim; Docker replaces the stopped

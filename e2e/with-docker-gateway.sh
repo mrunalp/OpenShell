@@ -599,9 +599,6 @@ GATEWAY_CONFIG="${STATE_DIR}/gateway.toml"
   printf '[openshell]\nversion = 2\n\n'
   printf '[openshell.gateway]\nlog_level = "info"\n'
   printf 'driver_dir = %s\n' "$(toml_string "$(dirname "${DRIVER_BIN}")")"
-  if [ "${IMAGE_UPDATES_MODE}" = "1" ]; then
-    printf 'enable_sandbox_updates = true\n'
-  fi
   printf 'guest_tls_ca = %s\n'         "$(toml_string "${PKI_DIR}/ca.crt")"
   e2e_write_gateway_jwt_config "${JWT_DIR}" "openshell-e2e-docker-${HOST_PORT}"
   e2e_write_gateway_mtls_auth_config

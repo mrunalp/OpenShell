@@ -172,7 +172,7 @@ pub struct GatewayFileSection {
     /// Mutation replay window in seconds, between 60 and 604800.
     #[serde(default)]
     pub mutation_replay_window_seconds: Option<u32>,
-    /// Explicit activation only after the compatible deployment rollout ends.
+    /// Deprecated and ignored. Retained to accept existing configuration files.
     #[serde(default)]
     pub enable_sandbox_updates: Option<bool>,
     /// Explicit activation only after every serving gateway supports workspace secrets.

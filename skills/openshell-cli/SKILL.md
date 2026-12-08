@@ -630,14 +630,11 @@ retained memory state.
 Do not invent a `sandbox update` command or use delete/create to change an
 existing sandbox's configuration. The separate
 `openshell.v1.SandboxUpdates/UpdateSandbox` RPC uses the same gateway listener
-and authentication as `OpenShell`. It defaults to disabled; the operator must
-complete the published
-[activation checklist](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#activate-sandbox-updates)
-before enabling `enable_sandbox_updates`. Keep it false during a rolling
-upgrade and never enable it merely to bypass a failed compatibility check.
-After activation, stopped Kubernetes sandboxes support image, command, and
-environment updates. Docker supports image-only updates for workspaces created
-with the driver's opt-in `persist_workspace` setting: both images must be cached,
+and authentication as `OpenShell`. Follow the
+[upgrade and rollback guidance](https://docs.nvidia.com/openshell/latest/kubernetes/high-availability#sandbox-update-upgrades-and-rollbacks)
+for mixed-version gateways. Stopped Kubernetes sandboxes support image,
+command, and environment updates. Docker supports image-only updates for workspaces
+created with the driver's `persist_workspace` setting: both images must be cached,
 the target must declare a numeric `USER UID:GID` matching the recorded non-root
 identity, and neither image may declare volumes. Existing Docker writable-layer
 workspaces are not migrated; command and environment updates remain unsupported.

@@ -136,8 +136,7 @@ Common options in `[openshell.drivers.docker]` are `socket_path`, `grpc_endpoint
 Set `persist_workspace = true` for driver-owned persistent storage in newly
 created default `/sandbox` workspaces. Stop/start retains data; sandbox deletion
 removes the owned volume. It defaults to `false`, does not migrate existing
-workspaces. Image-only updates additionally require the gateway's
-`enable_sandbox_updates` setting. See
+workspaces, and is required for Docker image updates. See
 [Docker configuration](/how-it-works/gateways/configuration#docker).
 
 `supervisor_network_mode` defaults to `host`. Set `bridge` to use Docker bridge networking; `auto` also selects host. The workload always retains `network=none`.

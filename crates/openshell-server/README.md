@@ -218,9 +218,9 @@ require `openshell.compute.update-sandbox-configuration` for image, command, or
 environment changes. Metadata-only replacements use one database CAS and update
 the label index without invoking a driver.
 
-New updates require operator activation and compatible gateway membership.
-Accepted updates recover from private durable intent at startup and in periodic
-reconciliation, including when activation is subsequently disabled. Recovery
+New workload updates require compatible gateway membership on PostgreSQL;
+metadata-only updates skip that check. Accepted updates recover from private
+durable intent at startup and in periodic reconciliation. Recovery
 pages through a partial database index of pending private update records instead
 of scanning sandboxes or completed receipts. Acceptance and completion maintain
 the indexed status in the same transaction as the intent and lifecycle interlock.
@@ -246,7 +246,7 @@ later annotation merges accepted through `UpdateConfig`.
 
 A provisioning timeout can be repaired by Stop after its original driver work
 settles and cleanup completes. Stop exposes Stopped without discarding the timeout
-diagnosis or storage. This lifecycle behavior also applies when updates are disabled.
+diagnosis or storage.
 
 ## Static credential delivery
 
