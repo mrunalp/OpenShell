@@ -1204,6 +1204,7 @@ pub fn spawn_relay_reaper(state: Arc<ServerState>, interval: Duration) {
 
 fn owner_error_to_status(err: OwnerError) -> Status {
     match err {
+        OwnerError::InvalidInstanceId => Status::invalid_argument(err.to_string()),
         OwnerError::AlreadyOwned => {
             Status::unavailable("supervisor session owned by another gateway replica")
         }
@@ -2335,6 +2336,10 @@ async fn accept_supervisor_session(setup: SessionSetup) -> Result<(), Status> {
         )
         .await
         .map_err(owner_error_to_status)?;
+    if owner_guard.sandbox_fence_changed {
+        state.sandbox_watch_bus.notify(&sandbox_id);
+    }
+    crate::config_delivery::discovery_changed(&state, Some(&workspace));
     match state.supervisor_sessions.register_term(
         sandbox_id.clone(),
         session_id.clone(),
@@ -2362,7 +2367,6 @@ async fn accept_supervisor_session(setup: SessionSetup) -> Result<(), Status> {
             ));
         }
     }
-    crate::config_delivery::discovery_changed(&state, Some(&workspace));
     if let Some(bootstrap) = bootstrap_in_flight {
         state.supervisor_sessions.begin_config_bootstrap(
             &sandbox_id,

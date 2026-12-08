@@ -6,6 +6,122 @@ use crate::grpc::service_advertisement::{accept, test_support::installed_fixture
 use crate::supervisor_owner::{OWNER_TTL, SupervisorOwnerIndex};
 
 #[tokio::test]
+async fn regression_discovery_replacement_disconnect_does_not_revive_old_installation() {
+    assert_replacement_disconnect_fences_old_installation(true).await;
+}
+
+#[tokio::test]
+async fn regression_discovery_failed_replacement_setup_does_not_revive_old_installation() {
+    assert_replacement_disconnect_fences_old_installation(false).await;
+}
+
+async fn assert_replacement_disconnect_fences_old_installation(runtime_ready: bool) {
+    let (state, owner, report) = installed_fixture().await;
+    state
+        .compute
+        .supervisor_session_connected("sandbox", "instance")
+        .await
+        .unwrap();
+    accept(&state, &owner, &report).await.unwrap();
+    let mut index = index::Index::default();
+    let initial = index.refresh(&state, "default").await.unwrap();
+    assert_eq!(initial.routes.len(), 1);
+
+    let owners = SupervisorOwnerIndex::new(state.store.clone(), OWNER_TTL);
+    assert!(
+        matches!(
+            owners
+                .publish(
+                    "sandbox",
+                    "refused",
+                    "replacement-process",
+                    2,
+                    "other",
+                    "local://other"
+                )
+                .await,
+            Err(crate::supervisor_owner::OwnerError::AlreadyOwned)
+        ),
+        "a refused claim cannot fence the active process"
+    );
+    assert_eq!(
+        index.refresh(&state, "default").await.unwrap().routes.len(),
+        1
+    );
+    owners.release_if_current(&owner).await.unwrap();
+    state
+        .compute
+        .supervisor_session_disconnected("sandbox", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        index.refresh(&state, "default").await.unwrap().routes.len(),
+        1,
+        "losing the original control session alone must preserve its installation"
+    );
+    let replacement = owners
+        .publish(
+            "sandbox",
+            "replacement-session",
+            "replacement-process",
+            2,
+            "other-replica",
+            "local://other",
+        )
+        .await
+        .unwrap();
+    if runtime_ready {
+        state
+            .compute
+            .supervisor_session_connected("sandbox", "replacement-process")
+            .await
+            .unwrap();
+    }
+    assert!(
+        index
+            .refresh(&state, "default")
+            .await
+            .unwrap()
+            .routes
+            .is_empty(),
+        "a different process fences the old installation before reporting its own"
+    );
+
+    // Follow normal session teardown, without a replacement installation report.
+    owners.release_if_current(&replacement).await.unwrap();
+    state
+        .compute
+        .supervisor_session_disconnected("sandbox", false)
+        .await
+        .unwrap();
+    let sandbox = state
+        .store
+        .get_message::<Sandbox>("sandbox")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sandbox.status.as_ref().unwrap().main_process_instance_id,
+        if runtime_ready {
+            "replacement-process"
+        } else {
+            "instance"
+        }
+    );
+    assert!(owners.read("sandbox").await.unwrap().is_none());
+
+    let after_disconnect = index.refresh(&state, "default").await.unwrap();
+    let fresh_reader = index::Index::default()
+        .refresh(&state, "default")
+        .await
+        .unwrap();
+    assert!(
+        after_disconnect.routes.is_empty() && fresh_reader.routes.is_empty(),
+        "disconnecting the replacement must not revive the previous process's installation"
+    );
+}
+
+#[tokio::test]
 async fn reconnect_and_absent_control_owner_preserve_an_installed_attachment() {
     let (state, owner, report) = installed_fixture().await;
     accept(&state, &owner, &report).await.unwrap();

@@ -370,11 +370,12 @@ pub(super) async fn current_sandbox_from(
     };
     let sandbox: Sandbox = crate::persistence::decode_record(sandbox)
         .map_err(|_| Status::internal("invalid sandbox record"))?;
-    if sandbox
-        .metadata
-        .as_ref()
-        .is_some_and(|m| m.deletion_time.is_some())
-        || runtime_identity(&sandbox)? != record.runtime_identity
+    if sandbox.metadata.as_ref().is_some_and(|m| {
+        m.deletion_time.is_some()
+            || m.annotations
+                .get(crate::supervisor_owner::SUPERVISOR_INSTANCE_ANNOTATION)
+                .is_some_and(|instance| instance != &record.supervisor_instance_id)
+    }) || runtime_identity(&sandbox)? != record.runtime_identity
     {
         return Ok(None);
     }

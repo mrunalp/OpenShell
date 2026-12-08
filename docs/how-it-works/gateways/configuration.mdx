@@ -2523,9 +2523,10 @@ Other drivers do not require these VM tools. A VM configuration table alone does
 ## Supervisor application listener
 
 Application ingress, service discovery, and installation reports are Experimental.
-The installation-report protocol replaces serving leases; upgrade gateways,
-supervisors, and discovery consumers together. Mixed lease/report versions and
-rollback to lease-based installations are unsupported. JWT and session
+The installation-report protocol replaces serving leases. Upgrade all gateway
+replicas, supervisors, and discovery consumers together before relying on
+discovery for ingress. Mixed lease/report versions and rollback to lease-based
+installations are unsupported. JWT and session
 credentials retain their existing validity and authorization requirements.
 
 Enable a separate application TLS listener for declared sandbox HTTP and

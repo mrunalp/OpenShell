@@ -3221,6 +3221,11 @@ async fn atomic_write_groups_apply_all_or_nothing(store: &Store) {
         id: id.to_string(),
         expected_version,
     };
+    let check = |id: &str, expected_version| AtomicWrite::CheckVersion {
+        object_type: "atomic_test".to_string(),
+        id: id.to_string(),
+        expected_version,
+    };
     let results = store
         .write_atomically(&[create("x", "x"), create("b", "b"), create("a", "a")])
         .await
@@ -3254,6 +3259,8 @@ async fn atomic_write_groups_apply_all_or_nothing(store: &Store) {
         create("y", "x"),
         // A delete at a stale version.
         delete("x", 7),
+        check("x", 7),
+        check("z", 1),
     ];
     for last in failing_last {
         let unique = matches!(last, AtomicWrite::Create { .. });
@@ -3276,13 +3283,29 @@ async fn atomic_write_groups_apply_all_or_nothing(store: &Store) {
     }
 
     // A group whose conditions hold applies every write.
+    let checked = store.get("atomic_test", "x").await.unwrap().unwrap();
     let applied = store
-        .write_atomically(&[delete("b", 1), update("a", 1), create("c", "c")])
+        .write_atomically(&[
+            delete("b", 1),
+            update("a", 1),
+            create("c", "c"),
+            check("x", 1),
+        ])
         .await
         .unwrap();
     assert!(applied[0].is_none());
     assert_eq!(applied[1].as_ref().unwrap().resource_version, 2);
     assert_eq!(applied[2].as_ref().unwrap().resource_version, 1);
+    assert!(applied[3].is_none());
+    let after = store.get("atomic_test", "x").await.unwrap().unwrap();
+    assert_eq!(
+        (after.resource_version, after.updated_at_ms, after.payload),
+        (
+            checked.resource_version,
+            checked.updated_at_ms,
+            checked.payload
+        )
+    );
     assert!(store.get("atomic_test", "b").await.unwrap().is_none());
     assert!(store.get("atomic_test", "c").await.unwrap().is_some());
     let a = store.get("atomic_test", "a").await.unwrap().unwrap();

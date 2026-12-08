@@ -174,7 +174,7 @@ const MAX_ENVIRONMENT_ENTRIES: usize = 128;
 /// Maximum length for an environment map key (bytes).
 const MAX_MAP_KEY_LEN: usize = 256;
 /// Maximum length for an environment map value (bytes).
-const MAX_MAP_VALUE_LEN: usize = 8192;
+pub const MAX_MAP_VALUE_LEN: usize = 8192;
 /// Maximum length for template string fields.
 const MAX_TEMPLATE_STRING_LEN: usize = 1024;
 /// Maximum number of entries in template map fields.

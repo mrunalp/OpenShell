@@ -1024,6 +1024,22 @@ RETURNING resource_version, created_at_ms, updated_at_ms
         let mut tx = self.pool.begin().await.map_err(|e| map_db_error(&e))?;
         for index in atomic_write_order(writes) {
             match &writes[index] {
+                AtomicWrite::CheckVersion {
+                    object_type,
+                    id,
+                    expected_version,
+                } => {
+                    sqlx::query_scalar::<_, i32>(
+                        "SELECT 1 FROM objects WHERE object_type = $1 AND id = $2 AND resource_version = $3 FOR UPDATE",
+                    )
+                    .bind(object_type)
+                    .bind(id)
+                    .bind(i64::try_from(*expected_version).unwrap_or(i64::MAX))
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(|e| map_db_error(&e))?
+                    .ok_or(PersistenceError::Conflict { current_resource_version: None })?;
+                }
                 AtomicWrite::Create {
                     object_type,
                     id,

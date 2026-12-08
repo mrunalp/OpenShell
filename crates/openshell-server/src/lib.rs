@@ -606,6 +606,16 @@ fn is_benign_connection_close(error: &(dyn std::error::Error + 'static)) -> bool
 }
 
 impl ServerState {
+    fn configure_lifecycle_notifications(self: &Arc<Self>) {
+        let weak_state = Arc::downgrade(self);
+        self.compute
+            .configure_lifecycle_notifications(move |workspace| {
+                if let Some(state) = weak_state.upgrade() {
+                    config_delivery::discovery_changed(&state, Some(workspace));
+                }
+            });
+    }
+
     /// Create new server state.
     ///
     /// # Panics
@@ -1200,6 +1210,7 @@ pub(crate) async fn run_server(
     }
 
     let state = Arc::new(state);
+    state.configure_lifecycle_notifications();
 
     // Install the recorder before the endpoint-status startup reconciliation so
     // the lock waits and timeouts recorded there are exported. Its listener
