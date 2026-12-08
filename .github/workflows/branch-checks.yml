@@ -303,49 +303,33 @@ jobs:
           uv run tasks/scripts/check_cargo_lockfile_alignment.py
 
   rust-checks:
-    name: Rust ${{ matrix.label }} (${{ matrix.system }})
+    name: Rust ${{ matrix.suite.label }} (${{ matrix.platform.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: openshell-hosted-amd64-16
-            system: x86_64-linux
-            label: build modes
+        suite:
+          - label: build modes
             checks: [build_modes]
-            timeout_minutes: 45
-          - runner: openshell-hosted-arm64-16
-            system: aarch64-linux
-            label: build modes
-            checks: [build_modes]
-            timeout_minutes: 45
+          - label: lint
+            checks: [lint]
+          - label: test
+            checks: [test]
+        platform:
           - runner: openshell-hosted-amd64-16
             system: x86_64-linux
-            label: lint
-            checks: [lint]
-            timeout_minutes: 45
           - runner: openshell-hosted-arm64-16
             system: aarch64-linux
-            label: lint
-            checks: [lint]
-            timeout_minutes: 45
-          - runner: openshell-hosted-amd64-16
-            system: x86_64-linux
-            label: test
-            checks: [test]
-            timeout_minutes: 45
-          - runner: openshell-hosted-arm64-16
-            system: aarch64-linux
-            label: test
-            checks: [test]
-            timeout_minutes: 45
-          # Consolidate Apple silicon checks into one runner while macOS capacity is tight.
-          - runner: macos-15-xlarge
-            system: aarch64-darwin
-            label: checks
-            checks: [build_modes, lint, test]
-            timeout_minutes: 90
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.timeout_minutes }}
+        # Add the consolidated macOS row only in the merge queue or on manual dispatch.
+        include: >-
+          ${{ fromJSON((github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch')
+            && '[{
+              "platform": {"runner":"macos-15-xlarge","system":"aarch64-darwin"},
+              "suite": {"label":"checks","checks":["build_modes","lint","test"]},
+              "timeout_minutes": 90
+            }]'
+            || '[]') }}
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: ${{ matrix.timeout_minutes || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -361,7 +345,7 @@ jobs:
           cache-key: rust-checks-v2
 
       - name: Verify build modes
-        if: contains(matrix.checks, 'build_modes')
+        if: contains(matrix.suite.checks, 'build_modes')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo build --locked -p openshell-gateway --bin openshell-gateway
@@ -373,7 +357,7 @@ jobs:
           cargo check --locked -p openshell-supervisor --all-targets --no-default-features --features system-ca-roots
 
       - name: Verify system CA roots dependency boundary
-        if: contains(matrix.checks, 'build_modes')
+        if: contains(matrix.suite.checks, 'build_modes')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo tree --locked -p openshell-supervisor --prefix none --no-default-features --features system-ca-roots > /tmp/openshell-supervisor-dependencies.txt
@@ -384,7 +368,7 @@ jobs:
           fi
 
       - name: Verify standalone prover dependency boundary
-        if: contains(matrix.checks, 'build_modes')
+        if: contains(matrix.suite.checks, 'build_modes')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo tree --locked -p openshell-prover-cli --edges normal --prefix none > /tmp/openshell-prover-dependencies.txt
@@ -395,7 +379,7 @@ jobs:
           fi
 
       - name: Lint
-        if: contains(matrix.checks, 'lint')
+        if: contains(matrix.suite.checks, 'lint')
         shell: nix develop -c bash -euo pipefail {0}
         env:
           # Share the root target directory across sub-workspaces without changing the setup-rust cache key.
@@ -417,7 +401,7 @@ jobs:
           cargo clippy --locked --manifest-path tests/support/Cargo.toml --all-targets -- -D warnings
 
       - name: Verify crypto backend independence
-        if: contains(matrix.checks, 'test')
+        if: contains(matrix.suite.checks, 'test')
         shell: nix develop -c bash -euo pipefail {0}
         run: |
           cargo tree --locked -p openshell-crypto --no-default-features --edges normal,build,dev --target all --prefix none > /tmp/openshell-crypto-dependencies.txt
@@ -429,7 +413,7 @@ jobs:
           cargo test --locked -p openshell-crypto --no-default-features --test independent_backend
 
       - name: Verify OpenSSL backend
-        if: contains(matrix.checks, 'test')
+        if: contains(matrix.suite.checks, 'test')
         shell: nix develop .#crypto -c bash -euo pipefail {0}
         env:
           OPENSSL_NO_VENDOR: "1"
@@ -450,7 +434,7 @@ jobs:
           cargo test --locked -p openshell-crypto --features openssl
 
       - name: Verify dynamic OpenSSL linkage on Linux
-        if: contains(matrix.checks, 'test') && runner.os == 'Linux'
+        if: contains(matrix.suite.checks, 'test') && runner.os == 'Linux'
         shell: nix develop .#crypto -c bash -euo pipefail {0}
         env:
           OPENSSL_NO_VENDOR: "1"
@@ -468,7 +452,7 @@ jobs:
           done
 
       - name: Test
-        if: contains(matrix.checks, 'test')
+        if: contains(matrix.suite.checks, 'test')
         shell: nix develop -c bash -euo pipefail {0}
         env:
           # Share the root target directory across sub-workspaces without changing the setup-rust cache key.

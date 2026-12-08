@@ -131,18 +131,6 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  build-binaries-macos:
-    needs: [pr_metadata, version]
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-binaries-macos.yml
-    with:
-      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      cargo-version: ${{ needs.version.outputs.cargo }}
-      experimental: true
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
   build-gateway-plain:
     name: openshell-gateway driver-free (${{ matrix.triple }})
     needs: [pr_metadata, version]
@@ -324,18 +312,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/build-vm-driver-linux.yml
-    with:
-      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      cargo-version: ${{ needs.version.outputs.cargo }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-  build-vm-driver-macos:
-    needs: [pr_metadata, version, build-binaries-linux, build-binaries-macos]
-    if: needs.pr_metadata.outputs.run_core_e2e == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-vm-driver-macos.yml
     with:
       checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
       cargo-version: ${{ needs.version.outputs.cargo }}
@@ -798,8 +774,6 @@ jobs:
     name: Core E2E result
     needs:
       - pr_metadata
-      - build-binaries-macos
-      - build-vm-driver-macos
       - conformance-integration
       - feature-specific-integration
       - driver-specific-integration
@@ -828,7 +802,7 @@ jobs:
 
   kubernetes-ha-e2e-result:
     name: Kubernetes HA E2E result
-    needs: [pr_metadata, build-binaries-macos, kubernetes-ha-e2e]
+    needs: [pr_metadata, kubernetes-ha-e2e]
     if: always() && needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_ha_e2e == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -841,7 +815,7 @@ jobs:
 
   kubernetes-credential-drivers-e2e-result:
     name: Kubernetes Credential Drivers E2E result
-    needs: [pr_metadata, build-binaries-macos, kubernetes-credential-drivers-e2e]
+    needs: [pr_metadata, kubernetes-credential-drivers-e2e]
     if: always() && needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_credential_drivers_e2e == 'true'
     runs-on: ubuntu-latest
     steps:
