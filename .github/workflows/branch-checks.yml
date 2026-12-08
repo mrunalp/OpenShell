@@ -327,7 +327,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Lint
         shell: nix develop -c bash -euo pipefail {0}
@@ -372,7 +371,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "true"
 
       - name: Verify crypto backend independence
         shell: nix develop -c bash -euo pipefail {0}
@@ -455,7 +453,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Test
         shell: nix develop -c bash -euo pipefail {0}
@@ -489,7 +486,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Verify build modes
         shell: nix develop -c bash -euo pipefail {0}
@@ -537,7 +533,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Verify defaults-without-telemetry feature alias
         shell: nix develop -c bash -euo pipefail {0}
@@ -560,7 +555,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Verify core gateway compute-driver feature sets
         shell: nix develop -c bash -euo pipefail {0}
@@ -584,7 +578,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: rust-checks-v2
-          save-cache: "false"
 
       - name: Verify extended gateway compute-driver feature sets
         shell: nix develop -c bash -euo pipefail {0}
