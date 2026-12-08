@@ -6032,6 +6032,7 @@ impl ComputeRuntime {
 
         let grace_ms = grace_period.as_millis().try_into().unwrap_or(i64::MAX);
 
+        let mut first_error = None;
         for record in records {
             let sandbox = match Sandbox::decode(record.payload.as_slice()) {
                 Ok(sandbox) => sandbox,
@@ -6046,12 +6047,17 @@ impl ComputeRuntime {
             }
 
             // Boxed so this sweep's future stays small for its callers.
-            Box::pin(self.prune_missing_sandbox(record, sweep_started_at_ms, grace_ms))
-                .await
-                .inspect_err(|_| crate::otel_tracing::mark_error(&tracing::Span::current()))?;
+            if let Err(error) =
+                Box::pin(self.prune_missing_sandbox(record, sweep_started_at_ms, grace_ms)).await
+            {
+                warn!(sandbox_id = %sandbox.object_id(), error = %error, "Failed to reconcile missing sandbox");
+                first_error.get_or_insert(error);
+            }
         }
 
-        Ok(())
+        first_error
+            .map_or(Ok(()), Err)
+            .inspect_err(|_| crate::otel_tracing::mark_error(&tracing::Span::current()))
     }
 
     async fn apply_watch_event(&self, event: WatchSandboxesEvent) -> Result<(), String> {
@@ -10374,6 +10380,7 @@ mod tests {
 
     #[derive(Clone)]
     enum ControlledGetOutcome {
+        UnavailableOnce,
         Sandbox(Box<DriverSandbox>),
         Missing,
         Error(&'static str),
@@ -10719,6 +10726,10 @@ mod tests {
                     Ok(tonic::Response::new(GetSandboxResponse {
                         sandbox: Some(*sandbox),
                     }))
+                }
+                ControlledGetOutcome::UnavailableOnce => {
+                    self.set_get_outcome(ControlledGetOutcome::Missing);
+                    Err(Status::unavailable("allocation unresolved"))
                 }
                 ControlledGetOutcome::Missing => Err(Status::not_found("sandbox not found")),
                 ControlledGetOutcome::Error(message) => Err(Status::internal(message)),
@@ -16927,6 +16938,34 @@ mod tests {
             .await
             .expect("background driver cleanup did not run");
         assert_eq!(driver.delete_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn prune_sweep_continues_after_unavailable_lookup() {
+        let driver = ControlledDriver::new();
+        driver.set_get_outcome(ControlledGetOutcome::UnavailableOnce);
+        let runtime = test_runtime(driver.clone()).await;
+        for id in ["sb-a", "sb-b"] {
+            let sandbox = sandbox_record(id, id, SandboxPhase::Deleting);
+            runtime.store.put_message(&sandbox).await.unwrap();
+        }
+
+        let error = Box::pin(runtime.reconcile_store_with_backend(Duration::ZERO))
+            .await
+            .unwrap_err();
+        assert!(error.contains("allocation unresolved"), "{error}");
+        let records = runtime
+            .store
+            .collect_records(Sandbox::object_type(), ObjectListQuery::AllWorkspaces)
+            .await
+            .unwrap();
+        assert_eq!(records.len(), 1, "retain only the unresolved allocation");
+        tokio::time::timeout(Duration::from_secs(1), driver.delete_started.notified())
+            .await
+            .expect("background driver cleanup did not run");
+        let requests = driver.delete_requests();
+        assert_eq!(requests.len(), 1);
+        assert_ne!(requests[0].0, records[0].id);
     }
 
     #[tokio::test]
