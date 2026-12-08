@@ -68,7 +68,7 @@ impl Drop for PendingDnsSlot {
 
 fn acquire_pending_dns_slot(active: &Arc<AtomicUsize>) -> io::Result<PendingDnsSlot> {
     active
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             (current < DNS_WORKER_CAPACITY).then_some(current + 1)
         })
         .map(|_| PendingDnsSlot(Arc::clone(active)))
@@ -77,7 +77,7 @@ fn acquire_pending_dns_slot(active: &Arc<AtomicUsize>) -> io::Result<PendingDnsS
 
 fn acquire_pending_open_slot(active: &Arc<AtomicUsize>) -> io::Result<PendingOpenSlot> {
     active
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
             (current < OPEN_QUEUE_CAPACITY).then_some(current + 1)
         })
         .map(|_| PendingOpenSlot(Arc::clone(active)))

@@ -9352,7 +9352,7 @@ impl ComputeDriver for NoopTestDriver {
     ) -> Result<tonic::Response<DeleteWorkspaceResponse>, Status> {
         if self
             .workspace_delete_failures
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |remaining| remaining.checked_sub(1),

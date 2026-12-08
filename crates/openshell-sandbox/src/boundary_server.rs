@@ -229,7 +229,7 @@ mod linux {
 
     fn acquire_control_connection_slot(active: &Arc<AtomicUsize>) -> Option<ControlConnectionSlot> {
         active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current < MAX_CONTROL_CONNECTIONS).then_some(current + 1)
             })
             .ok()
