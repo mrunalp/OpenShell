@@ -119,11 +119,6 @@ DOCKER_NETWORK_NAME=""
 DOCKER_NETWORK_CONNECTED_CONTAINER=""
 DOCKER_NETWORK_MANAGED=0
 GPU_MODE="${OPENSHELL_E2E_DOCKER_GPU:-0}"
-ADDITIONAL_CA_MODE="${OPENSHELL_E2E_ADDITIONAL_CA:-0}"
-ADDITIONAL_CA_SERVER_PID=""
-ADDITIONAL_CA_SERVER_LOG="${WORKDIR}/additional-ca-server.log"
-ADDITIONAL_CA_DIR="${WORKDIR}/additional-ca"
-ADDITIONAL_CA_PORT=""
 IMAGE_UPDATES_MODE="${OPENSHELL_E2E_DOCKER_IMAGE_UPDATES:-0}"
 SUPERVISOR_NETWORK_MODE="${OPENSHELL_E2E_DOCKER_SUPERVISOR_NETWORK_MODE:-}"
 case "${SUPERVISOR_NETWORK_MODE}" in
@@ -148,7 +143,6 @@ cleanup() {
   local exit_code=$?
 
   e2e_stop_gateway "${GATEWAY_PID}" "${GATEWAY_PID_FILE}"
-  e2e_stop_process "${ADDITIONAL_CA_SERVER_PID}" "additional CA HTTPS fixture"
 
   if [ "${exit_code}" -ne 0 ] \
      && [ -n "${E2E_NAMESPACE}" ] \
@@ -197,11 +191,6 @@ cleanup() {
   fi
 
   e2e_print_gateway_log_on_failure "${exit_code}" "${GATEWAY_LOG}"
-  if [ "${exit_code}" -ne 0 ] && [ -f "${ADDITIONAL_CA_SERVER_LOG}" ]; then
-    echo "=== additional CA HTTPS fixture log ==="
-    cat "${ADDITIONAL_CA_SERVER_LOG}" || true
-    echo "=== end additional CA HTTPS fixture log ==="
-  fi
 
   rm -rf "${WORKDIR}" 2>/dev/null || true
 }
@@ -272,10 +261,6 @@ connect_current_container_to_docker_network() {
 }
 
 if [ -n "${OPENSHELL_GATEWAY_ENDPOINT:-}" ]; then
-  if [ "${ADDITIONAL_CA_MODE}" = "1" ]; then
-    echo "ERROR: additional CA e2e requires the wrapper-managed Docker gateway." >&2
-    exit 2
-  fi
   case "${OPENSHELL_GATEWAY_ENDPOINT}" in
     http://*) ;;
     https://*)
@@ -552,15 +537,6 @@ if ! ensure_sandbox_image_available "${SANDBOX_IMAGE}"; then
   exit 2
 fi
 
-start_additional_ca_fixture() {
-  e2e_start_additional_ca_fixture \
-    "${ADDITIONAL_CA_DIR}" "${ADDITIONAL_CA_SERVER_LOG}" \
-    ADDITIONAL_CA_SERVER_PID ADDITIONAL_CA_PORT
-}
-if [ "${ADDITIONAL_CA_MODE}" = "1" ]; then
-  start_additional_ca_fixture
-fi
-
 HOST_PORT=$(e2e_pick_port)
 HEALTH_PORT=$(e2e_pick_port)
 STATE_DIR="${XDG_STATE_HOME}"
@@ -578,10 +554,6 @@ export OPENSHELL_E2E_DOCKER_NETWORK_NAME="${DOCKER_NETWORK_NAME}"
 export OPENSHELL_E2E_NETWORK_NAME="${DOCKER_NETWORK_NAME}"
 export OPENSHELL_E2E_SANDBOX_NAMESPACE="${E2E_NAMESPACE}"
 export OPENSHELL_E2E_DRIVER="docker"
-if [ "${ADDITIONAL_CA_MODE}" = "1" ]; then
-  export OPENSHELL_E2E_ADDITIONAL_CA_ARTIFACT="${XDG_STATE_HOME}/openshell/network-supervisor"
-  export OPENSHELL_E2E_GATEWAY_CONFIG="${STATE_DIR}/gateway.toml"
-fi
 if connect_current_container_to_docker_network "${DOCKER_NETWORK_NAME}"; then
   echo "Connected CI job container to Docker network ${DOCKER_NETWORK_NAME} (${GATEWAY_HOST_ALIAS_IP})."
   # Container jobs use the host Docker daemon. The host-networked supervisor
@@ -635,11 +607,6 @@ GATEWAY_CONFIG="${STATE_DIR}/gateway.toml"
   e2e_write_gateway_mtls_auth_config
   if [ -n "${OPENSHELL_OIDC_ISSUER:-}" ]; then
     e2e_write_gateway_oidc_config "${OPENSHELL_OIDC_ISSUER}"
-  fi
-  if [ "${ADDITIONAL_CA_MODE}" = "1" ]; then
-    printf '[openshell.supervisor.network]\n'
-    printf 'additional_ca_bundle = %s\n\n' \
-      "$(toml_string "${ADDITIONAL_CA_DIR}/ca.crt")"
   fi
   printf '[openshell.drivers.docker]\n'
   if [ -n "${SUPERVISOR_NETWORK_MODE}" ]; then

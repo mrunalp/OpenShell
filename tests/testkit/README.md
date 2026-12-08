@@ -71,7 +71,9 @@ fails. A killed test process skips cleanup, so names are unique to the run.
   long-running sandbox is `.command(["sleep", "infinity"])`.
   `cx.python_sandbox(suffix, policy)` builds one from
   `testkit::python_image()` with `policy`, for tests that run Python clients
-  in it. The returned
+  in it. `named(name)` overrides the generated name, and `keep()` leaves the
+  sandbox for a later test, such as a continuity `verify`, that adopts it.
+  The returned
   `Sandbox` can wait for ready or finished, stop, start, exec or
   `poll_exec` until the output matches, read its config and draft policy, set
   a setting, read `sandbox get` JSON with `get_json()`, read its policy
@@ -313,8 +315,9 @@ the first directory under the last `suites` directory in the crate's path:
 
 ### Unsupported tests
 
-When a conformance, features or drivers test can't pass in one CI environment,
-keep it in the row and skip it there instead of using `#[ignore]` everywhere:
+When a conformance, continuity, features or drivers test can't pass in one CI
+environment, keep it in the row and skip it there instead of using `#[ignore]`
+everywhere:
 
 1. File an issue for the bug.
 2. Add the test, issue URL and affected environments to the shared
@@ -332,7 +335,7 @@ entries separated by commas or whitespace:
 export OPENSHELL_TEST_UNSUPPORTED="cdi::read_only_file=https://github.com/ai-openshell/openshell/issues/1234"
 ```
 
-`<test>` is the crate name (`conformance` for conformance, the `[[test]]` target
+`<test>` is the crate name (`conformance` or `continuity`, the `[[test]]` target
 name for features and drivers, with `_` for `-`), then `::` and the name listed
 by nextest. Features and drivers integration targets need a unique `[[test]]`
 name, `harness = false`, and a `main` that returns `testkit::main()`.

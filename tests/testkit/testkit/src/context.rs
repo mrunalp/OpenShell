@@ -205,6 +205,7 @@ impl Context {
                 name: Some(self.sandbox_name(suffix)),
                 ..SandboxSpec::default()
             },
+            keep: false,
         }
     }
 
@@ -317,7 +318,8 @@ impl Context {
 
     /// The gateway's compute driver, such as `docker` or `kubernetes`, for
     /// tests whose setup depends on it. Fails unless gateway info reports
-    /// exactly one driver, under the same configured and driver name.
+    /// exactly one driver, under the same configured and driver name (the VM
+    /// driver reports `openshell-driver-vm`).
     pub async fn compute_driver(&self) -> Result<String> {
         single_compute_driver(&self.gateway_info().await?)
     }
@@ -359,13 +361,19 @@ fn single_compute_driver(info: &proto::GetGatewayInfoResponse) -> Result<String>
         })
         .collect();
     match drivers.as_slice() {
-        [(configured, reported)] if configured == reported && !configured.is_empty() => {
+        [(configured, reported)] if !configured.is_empty() && agree(configured, reported) => {
             Ok((*configured).to_string())
         }
         _ => Err(Error::msg(format!(
             "the gateway reports compute drivers (name, driver name) {drivers:?}; expected exactly one"
         ))),
     }
+}
+
+/// Whether a driver configured as `configured` may report itself as
+/// `reported`. The VM driver reports its binary name.
+fn agree(configured: &str, reported: &str) -> bool {
+    configured == reported || (configured, reported) == ("vm", "openshell-driver-vm")
 }
 
 /// Register the cleanup hook that deletes sandbox `name`, unless it is
@@ -458,9 +466,31 @@ pub struct SandboxBuilder {
     driver_config: Option<serde_json::Value>,
     log_level: Option<String>,
     spec: SandboxSpec,
+    keep: bool,
 }
 
 impl SandboxBuilder {
+    /// Name the sandbox `name` instead of `cx.name(suffix)`, for a sandbox a
+    /// later test finds by name.
+    ///
+    /// # Panics
+    ///
+    /// If `name` is longer than [`MAX_SANDBOX_NAME_LEN`].
+    #[track_caller]
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        let name = name.into();
+        check_sandbox_name(&name);
+        self.spec.name = Some(name);
+        self
+    }
+
+    /// Leave the sandbox for a later test: cleanup doesn't delete it. That
+    /// test should [`Context::adopt`] it, so its cleanup deletes it.
+    pub fn keep(mut self) -> Self {
+        self.keep = true;
+        self
+    }
+
     /// The sandbox's main command. Empty selects the gateway's default.
     pub fn command<I, S>(mut self, command: I) -> Self
     where
@@ -534,12 +564,14 @@ impl SandboxBuilder {
         Ok(sandbox)
     }
 
-    /// Create the sandbox. It is tracked for cleanup before the request is
-    /// sent, so a create that fails after the gateway accepted it is still
-    /// cleaned up.
+    /// Create the sandbox. Unless it is [kept](Self::keep), it is tracked for
+    /// cleanup before the request is sent, so a create that fails after the
+    /// gateway accepted it is still cleaned up.
     pub async fn create(self) -> Result<Sandbox> {
         let name = self.spec.name.clone().unwrap_or_default();
-        self.handles.track(&name);
+        if !self.keep {
+            self.handles.track(&name);
+        }
         let id = if self.policy.is_none()
             && self.driver_config.is_none()
             && self.log_level.is_none()
@@ -1243,9 +1275,15 @@ mod tests {
             single_compute_driver(&gateway_info(&[("docker", "docker")])).expect("one driver"),
             "docker"
         );
+        assert_eq!(
+            single_compute_driver(&gateway_info(&[("vm", "openshell-driver-vm")]))
+                .expect("the VM driver"),
+            "vm"
+        );
         for drivers in [
             &[][..],
             &[("docker", "podman")][..],
+            &[("docker", "openshell-driver-vm")][..],
             &[("", "")][..],
             &[("docker", "docker"), ("podman", "podman")][..],
         ] {

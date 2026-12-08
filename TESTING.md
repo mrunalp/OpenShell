@@ -448,6 +448,10 @@ nix run .#openshell-test-runner -- run \
   --family continuity --disruption gateway-restart
 ```
 
+tmachine doesn't run the VM driver yet (#5918), so `mise run e2e:vm` runs the
+`seed` tests, restarts its gateway, and runs the `verify` tests itself. It sets
+`OPENSHELL_TEST_VM_STATE_DIR` for checks on the VM driver's state.
+
 The `upgrade` disruption installs the candidate over a released package. Use the
 `deb-upgrade-source` installer, or `rpm-upgrade-source` on `fedora-podman-rootless` or
 `fedora-podman-rootful`, which installs the latest release as the baseline.
@@ -552,7 +556,7 @@ Suites:
 - Driver suites (`--features e2e-docker`, `e2e-podman`, `e2e-kubernetes`, or
   `e2e-vm`) - conformance plus the common and driver-specific coverage for
   the selected deployment.
-- Docker suite (`--features e2e-docker`) - includes Docker-only coverage such as Dockerfile image builds, Docker preflight checks, and managed Docker gateway start.
+- Docker suite (`--features e2e-docker`) - includes Docker-only coverage such as Dockerfile image builds and Docker preflight checks.
 - Docker GPU suite (`--features e2e-docker-gpu`) - Docker suite plus GPU sandbox smoke coverage.
 - VM suite (`--features e2e-vm`) - runs e2e tests on a VM.
 - Kubernetes credential-driver suite (`--features e2e-kubernetes-credential-drivers`) - targeted Kubernetes Secrets and Vault provider credential storage coverage.
@@ -999,7 +1003,7 @@ cargo test --manifest-path e2e/rust/Cargo.toml --features e2e --test sync
 Run a single Docker-only test directly with cargo:
 
 ```shell
-cargo test --manifest-path e2e/rust/Cargo.toml --features e2e-docker --test gateway_start
+cargo test --manifest-path e2e/rust/Cargo.toml --features e2e-docker --test provider_readiness
 ```
 
 The harness (`e2e/rust/src/harness/`) provides:

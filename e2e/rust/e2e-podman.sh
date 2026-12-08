@@ -24,7 +24,6 @@ source "${ROOT}/e2e/support/conformance.sh"
 PODMAN_CI_TESTS=(
   ephemeral_cleanup
   edge_tunnel_e2e
-  podman_gateway_start
   provider_github_app
 )
 
@@ -48,11 +47,6 @@ esac
 
 if [ -n "${E2E_TEST}" ]; then
   SELECTED_TESTS=("${E2E_TEST}")
-fi
-
-if [ "${E2E_TEST}" = "additional_ca" ]; then
-  export OPENSHELL_E2E_ADDITIONAL_CA=1
-  E2E_FEATURES="${E2E_FEATURES},e2e-additional-ca"
 fi
 
 if [ "${E2E_TEST}" = "gpu" ] && [ -z "${OPENSHELL_E2E_WORKLOAD_MANIFEST:-}" ] && [ ! -f "${DEFAULT_WORKLOAD_MANIFEST}" ]; then

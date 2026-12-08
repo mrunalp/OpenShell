@@ -86,19 +86,15 @@ let
   # entry says what it needs. Entries marked "wrapper lane" still run in the
   # wrapper-based Podman lane (`mise run e2e:podman:ci`), so they are covered
   # there until tmachine provides what they need.
-  podmanE2eFollowUpBinaries = [
-    # Holds only the VM gateway restart test, which skips on Podman.
-    "local_driver_token_restart"
-    # Self-skips without wrapper-owned gateway metadata (restart and
-    # configuration control), so exclude it rather than report false passes.
-    # Wrapper lane.
-    "podman_gateway_start"
-  ];
+  podmanE2eFollowUpBinaries = [ ];
   podmanE2eArchiveFilter =
     let
       excludedBinaries = map (binary: "binary(=${binary})") podmanE2eFollowUpBinaries;
     in
-    "kind(test) and not (${pkgs.lib.concatStringsSep " or " excludedBinaries})";
+    if excludedBinaries == [ ] then
+      "kind(test)"
+    else
+      "kind(test) and not (${pkgs.lib.concatStringsSep " or " excludedBinaries})";
 
   podmanE2eCiTests = pkgs.writeShellApplication {
     name = "generate-podman-e2e-ci-tests";

@@ -138,7 +138,7 @@ e2e_start_additional_ca_fixture() {
   mkdir -p "${fixture_dir}"
   (
     umask 077
-    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
       -out "${fixture_dir}/ca.key" >/dev/null 2>&1
     openssl req -x509 -new -key "${fixture_dir}/ca.key" \
       -out "${fixture_dir}/ca.crt" -days 1 \

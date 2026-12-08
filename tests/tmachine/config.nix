@@ -174,13 +174,18 @@ let
   ) (builtins.attrNames features);
   # <podman base>-userns-{default,auto,keep-id,private} configure the Podman
   # gateway's user-namespace mode, for the Podman driver suite. Every installer
-  # applies the mode through /etc/openshell-test/gateway-overrides.toml.
+  # applies the mode through /etc/openshell-test/gateway-overrides.toml. They
+  # also configure an additional destination CA, whose delivery the Podman
+  # driver suite in ai-openshell/desktop checks in each mode.
   podmanUsernsEnvironments = pkgs.lib.concatMap (
     base:
     map (
       userns:
       withSetup base "userns-${userns}" {
-        playbooks = [ "ansible/playbooks/drivers/podman/userns.yaml" ];
+        playbooks = [
+          "ansible/playbooks/drivers/podman/userns.yaml"
+          "ansible/playbooks/additional-ca.yaml"
+        ];
         inputs.podman_userns_mode = userns;
       }
     ) podmanUsernsModes

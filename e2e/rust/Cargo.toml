@@ -76,24 +76,9 @@ path = "tests/additional_ca.rs"
 required-features = ["e2e-additional-ca"]
 
 [[test]]
-name = "gateway_start"
-path = "tests/gateway_start.rs"
-required-features = ["e2e-docker"]
-
-[[test]]
-name = "local_driver_token_restart"
-path = "tests/local_driver_token_restart.rs"
-required-features = ["e2e"]
-
-[[test]]
 name = "ephemeral_cleanup"
 path = "tests/ephemeral_cleanup.rs"
 required-features = ["e2e"]
-
-[[test]]
-name = "podman_gateway_start"
-path = "tests/podman_gateway_start.rs"
-required-features = ["e2e-podman"]
 
 [[test]]
 name = "provider_refresh_handles"
@@ -109,11 +94,6 @@ required-features = ["e2e-podman"]
 name = "provider_readiness"
 path = "tests/provider_readiness.rs"
 required-features = ["e2e-docker"]
-
-[[test]]
-name = "vm_gateway_start"
-path = "tests/vm_gateway_start.rs"
-required-features = ["e2e-vm"]
 
 [[test]]
 name = "vm_corporate_proxy"

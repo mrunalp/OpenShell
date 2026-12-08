@@ -153,6 +153,11 @@ impl Engine {
             .await
     }
 
+    /// The supervisor container the driver created for `sandbox`.
+    pub async fn supervisor(&self, sandbox: &str) -> Result<String> {
+        self.container_for_role(sandbox, "supervisor").await
+    }
+
     /// The IDs of every container, running or not, that the driver labeled
     /// with sandbox ID `sandbox_id`. Sandbox IDs are unique, so this finds
     /// only the containers of the sandbox the test created.
