@@ -917,7 +917,7 @@ impl ConfigRuntime {
         let desired_environment = EnvironmentIdentity::from_settings(&snapshot);
         let provider = if !snapshot.configuration_admitted {
             if let Some(routes) = &ctx.app_routes {
-                routes.suspend();
+                routes.reject_configuration(&snapshot);
             }
             if !self.reloads_gateway_policy {
                 return DeliveredResult {
@@ -1505,7 +1505,9 @@ async fn run_policy_poll_loop_with_client<C: PolicyGatewayClient>(
             }
         };
         if let Some(routes) = &ctx.app_routes {
-            if matches!(reconciled.outcome, ReconcileOutcome::Rejected(_)) {
+            if !result.configuration_admitted {
+                routes.reject_configuration(&result);
+            } else if matches!(reconciled.outcome, ReconcileOutcome::Rejected(_)) {
                 routes.suspend();
             } else {
                 routes.install(&result);

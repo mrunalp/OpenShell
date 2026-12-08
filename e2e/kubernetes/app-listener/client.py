@@ -104,6 +104,15 @@ def main():
     mode, ip, port, hostname = sys.argv[1:5]
     if mode == "http":
         print(json.dumps(request(ip, port, hostname)))
+    elif mode == "metrics":
+        connection = http.client.HTTPConnection(ip, int(port), timeout=4)
+        try:
+            connection.request("GET", "/metrics")
+            response = connection.getresponse()
+            assert response.status == 200, response.status
+            print(response.read().decode())
+        finally:
+            connection.close()
     elif mode == "reject":
         try:
             status, _ = request(ip, port, hostname)

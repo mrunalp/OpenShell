@@ -215,26 +215,42 @@ fn base32_lower_no_padding(bytes: &[u8]) -> String {
     output
 }
 
+/// Installation identity within one attachment and its wire advertisement.
+#[derive(Clone, Default, PartialEq)]
+pub struct InstallationSnapshot {
+    pub generation: u64,
+    pub report: crate::proto::SupervisorServiceAdvertisement,
+}
+
 /// Installed ingress on one sandbox attachment, with change notifications.
 #[derive(Clone)]
 pub struct InstallationSource {
-    snapshot:
-        std::sync::Arc<dyn Fn() -> crate::proto::SupervisorServiceAdvertisement + Send + Sync>,
+    snapshot: std::sync::Arc<dyn Fn() -> InstallationSnapshot + Send + Sync>,
     updates: tokio::sync::watch::Receiver<()>,
+    acknowledged: AcknowledgeInstallation,
 }
+
+type AcknowledgeInstallation = std::sync::Arc<dyn Fn(&InstallationSnapshot) + Send + Sync>;
 
 impl InstallationSource {
     pub fn new(
-        snapshot: std::sync::Arc<
-            dyn Fn() -> crate::proto::SupervisorServiceAdvertisement + Send + Sync,
-        >,
+        snapshot: std::sync::Arc<dyn Fn() -> InstallationSnapshot + Send + Sync>,
         updates: tokio::sync::watch::Receiver<()>,
+        acknowledged: AcknowledgeInstallation,
     ) -> Self {
-        Self { snapshot, updates }
+        Self {
+            snapshot,
+            updates,
+            acknowledged,
+        }
     }
 
-    pub fn snapshot(&self) -> crate::proto::SupervisorServiceAdvertisement {
+    pub fn snapshot(&self) -> InstallationSnapshot {
         (self.snapshot)()
+    }
+
+    pub fn acknowledge(&self, snapshot: &InstallationSnapshot) {
+        (self.acknowledged)(snapshot);
     }
 
     pub async fn changed(&mut self) -> Result<(), tokio::sync::watch::error::RecvError> {

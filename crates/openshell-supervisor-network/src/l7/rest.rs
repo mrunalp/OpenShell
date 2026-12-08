@@ -1731,10 +1731,11 @@ impl<U: AsyncWrite + Unpin> AsyncWrite for ObservedUpstream<'_, U> {
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
         let this = self.get_mut();
-        let result = if this.track_request_span {
+        let result = if this.track_request_span && !buf.is_empty() {
             let span = this.request_span.get_or_insert_with(|| {
                 this.correlation
                     .map_or_else(tracing::Span::none, |correlation| {
+                        correlation.finish_inspection(crate::metrics::Outcome::Success);
                         correlation.stage(RequestStage::UpstreamSend)
                     })
             });

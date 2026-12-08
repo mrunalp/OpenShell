@@ -17,9 +17,11 @@ use hyper::body::Incoming;
 use hyper::rt::Executor as _;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use miette::{IntoDiagnostic, Result};
-use openshell_core::app_listener::AppListenerConfig;
+use openshell_core::app_listener::{AppListenerConfig, InstallationSnapshot};
 use openshell_core::grpc_client::SettingsPollResult;
-use openshell_core::proto::{SandboxServiceRoute, ServiceBackendHttpVersion};
+use openshell_core::proto::{
+    SandboxServiceRoute, ServiceBackendHttpVersion, SupervisorServiceAdvertisement,
+};
 use openshell_isolation_interface::contract::{BoundaryDuplexStream, LoopbackTarget};
 use openshell_ocsf::{
     ActionId, ActivityId, AppLifecycleBuilder, ConfigStateChangeBuilder, DispositionId,
@@ -32,12 +34,14 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
+use crate::metrics::{self, RemovalReason};
+
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HTTP2_STREAMS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstallRejection {
+pub(crate) enum InstallRejection {
     ConfigurationNotAdmitted,
     InvalidWorkspace,
     InvalidRoute,
@@ -51,6 +55,33 @@ enum InstallRejection {
 }
 
 impl InstallRejection {
+    pub(crate) const RECORDED: [Self; 9] = [
+        Self::ConfigurationNotAdmitted,
+        Self::InvalidWorkspace,
+        Self::InvalidRoute,
+        Self::DuplicateServiceName,
+        Self::TooManyRoutes,
+        Self::HostnameOutsideDomain,
+        Self::InvalidHostname,
+        Self::DuplicateHostname,
+        Self::HostnameInUse,
+    ];
+
+    pub(crate) const fn metric_label(self) -> &'static str {
+        match self {
+            Self::ConfigurationNotAdmitted => "configuration_not_admitted",
+            Self::InvalidWorkspace => "invalid_workspace",
+            Self::InvalidRoute => "invalid_route",
+            Self::DuplicateServiceName => "duplicate_service_name",
+            Self::TooManyRoutes => "too_many_routes",
+            Self::HostnameOutsideDomain => "hostname_outside_domain",
+            Self::InvalidHostname => "invalid_hostname",
+            Self::DuplicateHostname => "duplicate_hostname",
+            Self::HostnameInUse => "hostname_in_use",
+            Self::Stopped => "stopped",
+        }
+    }
+
     fn reason(self) -> &'static str {
         match self {
             Self::ConfigurationNotAdmitted => "configuration was not admitted",
@@ -172,6 +203,8 @@ struct Snapshot {
     generations: BTreeMap<String, u64>,
     next_generation: u64,
     installed: bool,
+    acknowledged: bool,
+    installation_generation: u64,
     workspace: String,
     configuration_instance_id: String,
     config_revision: u64,
@@ -181,7 +214,24 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn suspend(&mut self) {
+    fn service_count(&self) -> u32 {
+        u32::try_from(self.routes.len()).expect("installed service count is bounded")
+    }
+
+    fn forget_acknowledgement(&mut self) {
+        if std::mem::take(&mut self.acknowledged) {
+            metrics::change_advertised(-f64::from(self.service_count()));
+        }
+    }
+
+    fn suspend(&mut self, reason: RemovalReason) {
+        self.forget_acknowledgement();
+        if self.installed {
+            self.installation_generation = self.installation_generation.wrapping_add(1);
+        }
+        let count = self.service_count();
+        metrics::record_removal(count, reason);
+        metrics::change_registered(-f64::from(count));
         self.routes.clear();
         self.generations.clear();
         self.installed = false;
@@ -231,30 +281,58 @@ impl Default for Routes {
 impl Routes {
     pub(crate) fn installation_source(&self) -> openshell_core::app_listener::InstallationSource {
         let routes = self.clone();
+        let acknowledgements = self.clone();
         openshell_core::app_listener::InstallationSource::new(
             Arc::new(move || {
                 let snapshot = routes.sender.borrow();
-                if routes.stopped.load(Ordering::Acquire)
+                let report = if routes.stopped.load(Ordering::Acquire)
                     || !routes.serving.load(Ordering::Acquire)
                     || !snapshot.installed
                 {
-                    return openshell_core::proto::SupervisorServiceAdvertisement::default();
-                }
-                openshell_core::proto::SupervisorServiceAdvertisement {
-                    service_domain: routes
-                        .registration
-                        .as_ref()
-                        .map_or_else(String::new, |registration| {
-                            registration.router.domain.clone()
-                        }),
-                    configuration_instance_id: snapshot.configuration_instance_id.clone(),
-                    config_revision: snapshot.config_revision,
-                    routes: snapshot.routes.values().cloned().collect(),
-                    ..Default::default()
+                    SupervisorServiceAdvertisement::default()
+                } else {
+                    SupervisorServiceAdvertisement {
+                        service_domain: routes
+                            .registration
+                            .as_ref()
+                            .map_or_else(String::new, |registration| {
+                                registration.router.domain.clone()
+                            }),
+                        configuration_instance_id: snapshot.configuration_instance_id.clone(),
+                        config_revision: snapshot.config_revision,
+                        routes: snapshot.routes.values().cloned().collect(),
+                        ..Default::default()
+                    }
+                };
+                InstallationSnapshot {
+                    generation: snapshot.installation_generation,
+                    report,
                 }
             }),
             self.installation_updates.subscribe(),
+            Arc::new(move |installation| acknowledgements.acknowledge(installation)),
         )
+    }
+
+    fn acknowledge(&self, installation: &InstallationSnapshot) {
+        let InstallationSnapshot { generation, report } = installation;
+        self.sender.send_if_modified(|snapshot| {
+            if snapshot.acknowledged
+                || !snapshot.installed
+                || self.stopped.load(Ordering::Acquire)
+                || !self.serving.load(Ordering::Acquire)
+                || snapshot.installation_generation != *generation
+                || snapshot.config_revision != report.config_revision
+                || snapshot.configuration_instance_id != report.configuration_instance_id
+                || !snapshot.routes.values().eq(&report.routes)
+            {
+                return false;
+            }
+            snapshot.acknowledged = true;
+            metrics::change_advertised(f64::from(snapshot.service_count()));
+            // Acknowledgements do not modify route validity or trigger reports.
+            false
+        });
     }
 
     fn valid(&self, route: &SandboxServiceRoute, token: RouteToken) -> bool {
@@ -313,25 +391,48 @@ impl Routes {
             self.reject(result, reason);
             return;
         }
-        let changed = {
-            let snapshot = self.sender.borrow();
-            snapshot.routes != routes || snapshot.rejection.is_some()
-        };
-        let advertisement_changed = {
-            let snapshot = self.sender.borrow();
-            changed
+        let mut changed = false;
+        let mut advertisement_changed = false;
+        self.sender.send_if_modified(|snapshot| {
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            let workspace_changed = snapshot.workspace != result.workspace;
+            changed = snapshot.routes != routes || snapshot.rejection.is_some();
+            advertisement_changed = changed
                 || !snapshot.installed
-                || snapshot.workspace != result.workspace
+                || workspace_changed
                 || snapshot.configuration_instance_id != result.configuration_instance_id
-                || snapshot.config_revision != result.config_revision
-        };
-        self.sender.send_modify(|snapshot| {
+                || snapshot.config_revision != result.config_revision;
+            if !advertisement_changed {
+                return false;
+            }
+            snapshot.forget_acknowledgement();
+            snapshot.installation_generation = snapshot.installation_generation.wrapping_add(1);
+            let previous_count = snapshot.service_count();
+            let mut additions = 0;
+            let mut updates = 0;
             let generations = routes
                 .iter()
                 .map(|(name, route)| {
-                    let previous = (snapshot.routes.get(name) == Some(route))
-                        .then(|| snapshot.generations.get(name).copied())
-                        .flatten();
+                    let previous = match snapshot.routes.get(name) {
+                        None => {
+                            additions += 1;
+                            None
+                        }
+                        Some(old) if old != route || workspace_changed => {
+                            updates += u32::from(
+                                workspace_changed
+                                    || old.endpoint_id != route.endpoint_id
+                                    || old.target_port != route.target_port
+                                    || old.authorization_mode != route.authorization_mode
+                                    || old.application_hostname != route.application_hostname
+                                    || old.backend_http_version != route.backend_http_version,
+                            );
+                            None
+                        }
+                        Some(_) => snapshot.generations.get(name).copied(),
+                    };
                     let generation = previous.unwrap_or_else(|| {
                         snapshot.next_generation = snapshot
                             .next_generation
@@ -342,7 +443,7 @@ impl Routes {
                     (name.clone(), generation)
                 })
                 .collect();
-            if snapshot.workspace != result.workspace {
+            if workspace_changed {
                 snapshot.epoch = snapshot.epoch.wrapping_add(1);
             }
             snapshot.workspace.clone_from(&result.workspace);
@@ -354,6 +455,14 @@ impl Routes {
             snapshot.routes = routes;
             snapshot.generations = generations;
             snapshot.installed = true;
+            let registered = snapshot.service_count();
+            metrics::record_install(additions, updates);
+            metrics::record_removal(
+                previous_count + additions - registered,
+                RemovalReason::Withdrawn,
+            );
+            metrics::change_registered(f64::from(registered) - f64::from(previous_count));
+            true
         });
         if advertisement_changed {
             self.installation_updates.send_replace(());
@@ -377,12 +486,13 @@ impl Routes {
         };
         let mut changed = false;
         self.sender.send_modify(|snapshot| {
-            snapshot.suspend();
-            if reason != InstallRejection::Stopped
-                && !self.stopped.load(Ordering::Acquire)
-                && snapshot.rejection.as_ref() != Some(&rejection)
-            {
+            if reason == InstallRejection::Stopped || self.stopped.load(Ordering::Acquire) {
+                return;
+            }
+            snapshot.suspend(RemovalReason::InstallationRejected);
+            if snapshot.rejection.as_ref() != Some(&rejection) {
                 snapshot.rejection = Some(rejection);
+                metrics::record_install_failure(reason);
                 changed = true;
             }
         });
@@ -410,7 +520,15 @@ impl Routes {
     }
 
     pub(crate) fn suspend(&self) {
-        self.sender.send_modify(Snapshot::suspend);
+        self.clear(RemovalReason::ConfigurationUnavailable);
+    }
+
+    pub(crate) fn reject_configuration(&self, result: &SettingsPollResult) {
+        self.reject(result, InstallRejection::ConfigurationNotAdmitted);
+    }
+
+    fn clear(&self, reason: RemovalReason) {
+        self.sender.send_modify(|snapshot| snapshot.suspend(reason));
         self.installation_updates.send_replace(());
     }
 
@@ -618,7 +736,7 @@ pub struct Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         self.routes.stopped.store(true, Ordering::Release);
-        self.routes.suspend();
+        self.routes.clear(RemovalReason::Teardown);
         if let Some(registration) = &self.routes.registration {
             registration.remove();
         }
@@ -1197,20 +1315,20 @@ mod tests {
         let config = installed(vec![route.clone()]);
         routes.install(&config);
         assert!(
-            source.snapshot().routes.is_empty(),
+            source.snapshot().report.routes.is_empty(),
             "not serving before attachment start"
         );
         routes.serving.store(true, Ordering::Release);
         routes.installation_updates.send_replace(());
         source.changed().await.unwrap();
-        assert_eq!(source.snapshot().routes, vec![route]);
+        assert_eq!(source.snapshot().report.routes, vec![route]);
         routes.stopped.store(true, Ordering::Release);
         routes.suspend();
         source.changed().await.unwrap();
-        assert!(source.snapshot().routes.is_empty());
+        assert!(source.snapshot().report.routes.is_empty());
         routes.install(&config);
         assert!(
-            source.snapshot().routes.is_empty(),
+            source.snapshot().report.routes.is_empty(),
             "a stopped attachment cannot revive"
         );
     }
@@ -1636,6 +1754,90 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn metrics_count_logical_services_and_current_acknowledgements_across_instances() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        ::metrics::with_local_recorder(&recorder, || {
+            let first = fixture();
+            let second = first.host.router().instance("sandbox-b").unwrap();
+            let second_routes = second.routes.clone();
+            let second = second.start(rpc_test::loopback(first.connector.clone()));
+            let mut route = first.route.clone();
+            route.endpoint_id = "endpoint-b".into();
+            route.application_hostname = "hashed.svc.openshell.internal".into();
+            second_routes.install(&installed(vec![route]));
+
+            let first_source = first.routes.installation_source();
+            let second_source = second_routes.installation_source();
+            let original = first_source.snapshot();
+            first_source.acknowledge(&original);
+            first_source.acknowledge(&original); // Reconnect acknowledgement.
+            second_source.acknowledge(&second_source.snapshot());
+            first.routes.install(&installed(vec![first.route.clone()]));
+
+            let assert_sample = |suffix: &str, value: u32| {
+                let sample = format!("openshell_supervisor_app_listener_{suffix} {value}");
+                let rendered = metrics.render();
+                assert!(
+                    rendered.lines().any(|line| line == sample),
+                    "missing {sample}\n{rendered}"
+                );
+            };
+            assert_sample("services_registered", 2);
+            assert_sample("services_advertised", 2);
+            assert_sample("service_additions_total", 2);
+
+            first.routes.suspend();
+            first.routes.install(&installed(vec![first.route.clone()]));
+            let reinstalled = first_source.snapshot();
+            assert_eq!(reinstalled.report, original.report);
+            assert_ne!(reinstalled.generation, original.generation);
+            first_source.acknowledge(&original);
+            assert_sample("services_advertised", 1);
+            first_source.acknowledge(&reinstalled);
+            assert_sample("services_advertised", 2);
+
+            let mut updated = first.route.clone();
+            updated.target_port += 1;
+            let mut config = installed(vec![updated]);
+            config.config_revision += 1;
+            first.routes.install(&config);
+            first_source.acknowledge(&original); // Previous report was already in flight.
+            assert_sample("services_registered", 2);
+            assert_sample("services_advertised", 1);
+            assert_sample("service_updates_total", 1);
+            first_source.acknowledge(&first_source.snapshot());
+            assert_sample("services_advertised", 2);
+
+            config.service_routes[0].resource_version += 1;
+            config.config_revision += 1;
+            first.routes.install(&config);
+            assert_sample("service_updates_total", 1);
+            first_source.acknowledge(&first_source.snapshot());
+
+            config.service_routes[0].target_port = 0;
+            first.routes.install(&config);
+            first.routes.install(&config);
+            assert_sample("services_registered", 1);
+            assert_sample("services_advertised", 1);
+            assert_sample(
+                "service_registration_failures_total{reason=\"invalid_route\"}",
+                1,
+            );
+            assert_sample(
+                "service_removals_total{reason=\"installation_rejected\"}",
+                1,
+            );
+
+            drop(first.handle); // Rejection already removed this instance's service.
+            drop(second);
+            assert_sample("services_registered", 0);
+            assert_sample("services_advertised", 0);
+            assert_sample("service_removals_total{reason=\"teardown\"}", 1);
+        });
+    }
+
     async fn request(f: &Fixture, sni: &str, host: &str, extra: &str) -> String {
         request_method(f, "GET", sni, host, extra).await
     }
@@ -1970,6 +2172,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn stopped_rejection_does_not_count_another_removal() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        let f = fixture();
+        let routes = f.routes.clone();
+        let snapshot = installed(vec![f.route.clone()]);
+        routes.install(&snapshot);
+        drop(f.handle);
+        routes.reject(&snapshot, InstallRejection::Stopped);
+
+        let rendered = recorder.handle().render();
+        assert!(
+            rendered.lines().any(|line| line
+                == "openshell_supervisor_app_listener_service_removals_total{reason=\"teardown\"} 1"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("reason=\"installation_rejected\""),
+            "{rendered}"
+        );
+        assert!(
+            !rendered
+                .contains("openshell_supervisor_app_listener_service_registration_failures_total"),
+            "{rendered}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn installed_routes_survive_without_renewal_and_rejection_revokes_them() {
         let routes = Routes::default();
@@ -2105,7 +2335,7 @@ mod tests {
         .await
         .unwrap();
         f.routes.sender.send_modify(|snapshot| {
-            snapshot.suspend();
+            snapshot.suspend(RemovalReason::ConfigurationUnavailable);
         });
         assert!(request(&f, HOST, HOST, "").await.is_empty());
         f.routes.suspend();
@@ -2362,7 +2592,7 @@ mod tests {
             .resolve(HOST, "default--sandbox-a", "svc.openshell.internal")
             .unwrap();
         f.routes.sender.send_modify(|snapshot| {
-            snapshot.suspend();
+            snapshot.suspend(RemovalReason::ConfigurationUnavailable);
         });
         f.routes.install(&installed(vec![f.route.clone()]));
         tokio::time::timeout(Duration::from_secs(1), f.routes.revoked(&f.route, renewed))

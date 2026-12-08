@@ -392,10 +392,7 @@ async fn close_stale_http_relay(
     guard: &PolicyGenerationGuard,
 ) {
     guard.wait_until_stale().await;
-    crate::l7::correlation::record_current_failure(
-        crate::l7::correlation::HttpOutcome::PlatformError,
-        "policy_reloaded",
-    );
+    crate::l7::correlation::record_policy_reload();
     emit_stale_relay_close(request, engine, guard);
 }
 

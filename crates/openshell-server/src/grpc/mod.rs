@@ -1497,7 +1497,7 @@ pub mod test_support {
             .config_delivery_mode = openshell_core::config::ConfigDeliveryMode::Push;
     }
 
-    /// Configuration stream features advertised by a test supervisor hello.
+    /// Session features advertised by a test supervisor hello.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum StreamFeatures {
         /// Predates streamed configuration and keeps polling.
@@ -1506,6 +1506,8 @@ pub mod test_support {
         Apply,
         /// Applies streamed configuration but cannot enforce Cedar policies.
         ApplyWithoutCedar,
+        /// Sends service installation reports while polling for configuration.
+        AdvertiseServices,
     }
 
     /// Serve `state` on loopback and open a supervisor stream whose hello
@@ -1566,7 +1568,7 @@ pub mod test_support {
         outbound
             .send(SupervisorMessage {
                 payload: Some(supervisor_message::Payload::Hello(SupervisorHello {
-                    supports_service_advertisements: false,
+                    supports_service_advertisements: features == StreamFeatures::AdvertiseServices,
                     sandbox_id: sandbox_id.into(),
                     instance_id: "instance".into(),
                     supports_config_push: matches!(

@@ -18,6 +18,7 @@ use crate::identity::{BinaryIdentityCache, SuppliedIdentityError};
 use crate::l7::correlation::{HttpOutcome, RequestStage};
 use crate::l7::credential_preparation::{CredentialPreparation, CredentialStage};
 use crate::l7::tls::ProxyTlsState;
+use crate::metrics::{self, Outcome, Route, Timer};
 #[cfg(any(test, feature = "test-support"))]
 use crate::policy_dns::ResolvedEndpointStore;
 #[cfg(any(test, feature = "test-support"))]
@@ -1082,7 +1083,7 @@ pub(crate) fn connect_destination_outcome_for_test(
     input: &crate::policy_types::NetworkInput,
     addresses: &[IpAddr],
 ) -> String {
-    let Ok(authorization) = engine.authorize_egress(input) else {
+    let Ok(authorization) = metrics::authorize_egress(engine, input) else {
         return "deny".to_string();
     };
     if matches!(authorization.action, NetworkAction::Deny { .. }) {
@@ -2732,7 +2733,7 @@ where
         decision.policy_generation,
     );
     if let Some(correlation) = correlation {
-        correlation.record_rejection(403, HttpOutcome::Denied, None);
+        correlation.reject_inspection(403, HttpOutcome::Denied, None);
         correlation.emit(event);
     } else {
         crate::telemetry::emit_decision([event], Some(connect_span));
@@ -4111,7 +4112,7 @@ fn authorize_egress_intent_inner(
         cmdline_paths: cmdline_paths.clone(),
     };
 
-    match engine.authorize_egress(&input) {
+    match metrics::authorize_egress(engine, &input) {
         Ok(authorization) => EgressDecision {
             intent: intent.clone(),
             action: authorization.action.clone(),
@@ -4159,7 +4160,7 @@ fn evaluate_endpoint_only_opa_inner(engine: &PolicyEngine, intent: EgressIntent)
         cmdline_paths: vec![],
     };
 
-    match engine.authorize_egress(&input) {
+    match metrics::authorize_egress(engine, &input) {
         Ok(authorization) => EgressDecision {
             intent,
             action: authorization.action.clone(),
@@ -4305,7 +4306,7 @@ fn authorize_supplied_identity_with_denial_inner(
         ancestors: ancestor_paths.clone(),
         cmdline_paths: identity.cmdline_paths.clone(),
     };
-    let decision = match engine.authorize_egress(&input) {
+    let decision = match metrics::authorize_egress(engine, &input) {
         Ok(authorization) => EgressDecision {
             intent,
             action: authorization.action.clone(),
@@ -5050,30 +5051,32 @@ async fn dial_upstream(
     if let Some(cfg) = upstream_proxy.as_ref() {
         return match cfg.decision(host_lc, port, addrs) {
             upstream_proxy::ProxyDecision::Proxy(endpoint) => {
-                if cfg.connect_by_hostname() {
-                    upstream_proxy::connect_via(
-                        endpoint,
-                        raw_host_lc,
-                        port,
-                        upstream_proxy::ConnectTarget::Hostname,
-                    )
-                    .await
-                } else {
-                    // Try every validated address in order, matching the
-                    // fallback the direct path's `TcpStream::connect` does.
-                    upstream_proxy::connect_via_validated(endpoint, host_lc, port, addrs).await
-                }
+                metrics::connect(Route::Proxy, async {
+                    if cfg.connect_by_hostname() {
+                        upstream_proxy::connect_via(
+                            endpoint,
+                            raw_host_lc,
+                            port,
+                            upstream_proxy::ConnectTarget::Hostname,
+                        )
+                        .await
+                    } else {
+                        // Try every validated address in order, as on the direct path.
+                        upstream_proxy::connect_via_validated(endpoint, host_lc, port, addrs).await
+                    }
+                })
+                .await
             }
-            upstream_proxy::ProxyDecision::Direct(direct_addrs) => {
-                Ok(upstream_proxy::PrefixedStream::without_prefix(
-                    connect_tcp_nodelay_best_effort(&direct_addrs[..]).await?,
-                ))
-            }
+            upstream_proxy::ProxyDecision::Direct(direct_addrs) => dial_direct(&direct_addrs).await,
         };
     }
-    Ok(upstream_proxy::PrefixedStream::without_prefix(
-        connect_tcp_nodelay_best_effort(addrs).await?,
-    ))
+    dial_direct(addrs).await
+}
+
+async fn dial_direct(addrs: &[SocketAddr]) -> std::io::Result<upstream_proxy::PrefixedStream> {
+    metrics::connect(Route::Direct, connect_tcp_nodelay_best_effort(addrs))
+        .await
+        .map(upstream_proxy::PrefixedStream::without_prefix)
 }
 
 /// Dial a policy-DNS-correlated transparent TCP destination.
@@ -5092,18 +5095,16 @@ async fn dial_transparent_upstream(
     if let Some(cfg) = upstream_proxy.as_ref() {
         return match cfg.decision(host_lc, port, addrs) {
             upstream_proxy::ProxyDecision::Proxy(endpoint) => {
-                upstream_proxy::connect_via_validated(endpoint, host_lc, port, addrs).await
+                metrics::connect(
+                    Route::Proxy,
+                    upstream_proxy::connect_via_validated(endpoint, host_lc, port, addrs),
+                )
+                .await
             }
-            upstream_proxy::ProxyDecision::Direct(direct_addrs) => {
-                Ok(upstream_proxy::PrefixedStream::without_prefix(
-                    connect_tcp_nodelay_best_effort(&direct_addrs[..]).await?,
-                ))
-            }
+            upstream_proxy::ProxyDecision::Direct(direct_addrs) => dial_direct(&direct_addrs).await,
         };
     }
-    Ok(upstream_proxy::PrefixedStream::without_prefix(
-        connect_tcp_nodelay_best_effort(addrs).await?,
-    ))
+    dial_direct(addrs).await
 }
 
 /// Resolve a host:port using the supervisor resolver, then reject if any
@@ -6350,19 +6351,12 @@ async fn handle_forward_proxy_inner(
                 ),
             );
             emit_activity_simple(activity_tx, true, "policy_stale");
-            correlation.record_rejection(403, HttpOutcome::Denied, None);
-            respond(
+            return reject_forward_policy_reload(
                 client,
-                &build_json_error_response_with_request_id(
-                    403,
-                    "Forbidden",
-                    "policy_denied",
-                    &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
-                    receipt_id,
-                ),
+                request_correlation,
+                &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
             )
-            .await?;
-            return Ok(());
+            .await;
         }
         let tunnel_pin = relay::pin_l7_evaluator(
             &network_engine,
@@ -6383,26 +6377,17 @@ async fn handle_forward_proxy_inner(
                 );
                 emit_l7_tunnel_close_after_policy_change(&host_lc, port, decision.provenance(), e);
                 emit_activity_simple(activity_tx, true, "policy_stale");
-                correlation.record_rejection(403, HttpOutcome::Denied, None);
-                respond(
+                return reject_forward_policy_reload(
                     client,
-                    &build_json_error_response_with_request_id(
-                        403,
-                        "Forbidden",
-                        "policy_denied",
-                        &format!(
-                            "{method} {host_lc}:{port}{telemetry_path} not permitted by policy"
-                        ),
-                        receipt_id,
-                    ),
+                    request_correlation,
+                    &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
                 )
-                .await?;
-                return Ok(());
+                .await;
             }
         };
 
         let Ok(redacted_path) = secrets::redact_target_for_policy(&path) else {
-            correlation.record_rejection(
+            correlation.reject_inspection(
                 400,
                 HttpOutcome::PlatformError,
                 Some("invalid_credential_placeholder"),
@@ -6421,7 +6406,7 @@ async fn handle_forward_proxy_inner(
             return Ok(());
         };
         let Some(l7_config) = select_l7_config_for_path(&route.configs, &redacted_path) else {
-            correlation.record_rejection(403, HttpOutcome::Denied, None);
+            correlation.reject_inspection(403, HttpOutcome::Denied, None);
             emit_activity_simple(activity_tx, true, "l7_policy");
             respond(
                 client,
@@ -6445,6 +6430,7 @@ async fn handle_forward_proxy_inner(
             None,
             Some(&forward_generation_guard),
         );
+        correlation.inspection(|timer| timer.select_inspector(l7_config.config.protocol));
         // `canonicalize_options` was built before the matching config was
         // known, so `allow_encoded_slash` was taken permissively across every
         // config on this route. Re-check it against the config that actually
@@ -6455,7 +6441,7 @@ async fn handle_forward_proxy_inner(
         if !l7_config.config.allow_encoded_slash
             && crate::l7::path::canonical_path_has_encoded_slash(&path)
         {
-            correlation.record_rejection(400, HttpOutcome::Denied, None);
+            correlation.reject_inspection(400, HttpOutcome::Denied, None);
             correlation.emit(build_forward_l7_parse_rejection_ocsf_event(
                 workload_addr,
                 method,
@@ -6486,7 +6472,7 @@ async fn handle_forward_proxy_inner(
             &forward_request_bytes,
             l7_config.config.protocol,
         ) {
-            correlation.record_rejection(403, HttpOutcome::Denied, None);
+            correlation.reject_inspection(403, HttpOutcome::Denied, None);
             if let Some(observer) = endpoint_observer.as_ref() {
                 observer.observe(EndpointResult::PolicyDenied);
             }
@@ -6570,7 +6556,7 @@ async fn handle_forward_proxy_inner(
             {
                 Ok(info) => info,
                 Err(e) => {
-                    correlation.record_rejection(400, HttpOutcome::Denied, None);
+                    correlation.reject_inspection(400, HttpOutcome::Denied, None);
                     let event = build_forward_rejection_event(
                         &host_lc,
                         port,
@@ -6612,44 +6598,38 @@ async fn handle_forward_proxy_inner(
                 raw_header: forward_request_bytes,
                 body_length,
             };
-            let info = if crate::l7::jsonrpc::jsonrpc_receive_stream_request(&jsonrpc_request) {
-                crate::l7::jsonrpc::JsonRpcRequestInfo::receive_stream()
-            } else {
-                let body = match crate::l7::http::read_body_for_inspection(
-                    client,
-                    &mut jsonrpc_request,
-                    l7_config.config.json_rpc_max_body_bytes,
-                )
-                .await
-                {
-                    Ok(body) => body,
-                    Err(e) => {
-                        correlation.record_rejection(400, HttpOutcome::Denied, None);
-                        let event = build_forward_rejection_event(
-                            &host_lc,
-                            port,
-                            format!("FORWARD_JSONRPC_L7 request rejected: {e}"),
-                        );
-                        correlation.emit(event);
-                        emit_activity_simple(activity_tx, true, "l7_parse_rejection");
-                        respond(
-                            client,
-                            &build_json_error_response_with_request_id(
-                                400,
-                                "Bad Request",
-                                "invalid_jsonrpc_request",
-                                &format!("JSON-RPC request rejected before policy evaluation: {e}"),
-                                receipt_id,
-                            ),
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                };
-                crate::l7::jsonrpc::parse_jsonrpc_body_with_options(
-                    &body,
-                    crate::l7::jsonrpc::JsonRpcInspectionOptions::for_config(&l7_config.config),
-                )
+            let info = match crate::l7::jsonrpc::inspect_jsonrpc_request(
+                client,
+                &mut jsonrpc_request,
+                l7_config.config.json_rpc_max_body_bytes,
+                crate::l7::jsonrpc::JsonRpcInspectionOptions::for_config(&l7_config.config),
+                |update| correlation.inspection(update),
+            )
+            .await
+            {
+                Ok(info) => info,
+                Err(e) => {
+                    correlation.reject_inspection(400, HttpOutcome::Denied, None);
+                    let event = build_forward_rejection_event(
+                        &host_lc,
+                        port,
+                        format!("FORWARD_JSONRPC_L7 request rejected: {e}"),
+                    );
+                    correlation.emit(event);
+                    emit_activity_simple(activity_tx, true, "l7_parse_rejection");
+                    respond(
+                        client,
+                        &build_json_error_response_with_request_id(
+                            400,
+                            "Bad Request",
+                            "invalid_jsonrpc_request",
+                            &format!("JSON-RPC request rejected before policy evaluation: {e}"),
+                            receipt_id,
+                        ),
+                    )
+                    .await?;
+                    return Ok(());
+                }
             };
             // Policy evaluation must use the selected revision's inspection,
             // including method classification, just as the CONNECT relays do.
@@ -6794,6 +6774,7 @@ async fn handle_forward_proxy_inner(
             || (!allowed && l7_config.config.enforcement == crate::l7::EnforcementMode::Enforce);
 
         if effectively_denied {
+            correlation.finish_inspection(Outcome::Denied);
             correlation.record_outcome(HttpOutcome::Denied);
             correlation.record_response_status(403);
             emit_activity_simple(activity_tx, true, "l7_policy");
@@ -6869,6 +6850,7 @@ async fn handle_forward_proxy_inner(
     } else {
         egress::resolve_span(&connect_span)
     };
+    correlation.inspection(Timer::pause);
     let resolved = validate_destination(DestinationRequest {
         host: &raw_host,
         port,
@@ -6877,6 +6859,7 @@ async fn handle_forward_proxy_inner(
     })
     .instrument(resolve_span.clone())
     .await;
+    correlation.inspection(Timer::resume);
     if inspected {
         if resolved.is_err() {
             egress::mark_error(&resolve_span);
@@ -6923,19 +6906,12 @@ async fn handle_forward_proxy_inner(
         );
         emit_l7_tunnel_close_after_policy_change(&host_lc, port, decision.provenance(), e);
         emit_activity_simple(activity_tx, true, "policy_stale");
-        correlation.record_rejection(403, HttpOutcome::Denied, None);
-        respond(
+        return reject_forward_policy_reload(
             client,
-            &build_json_error_response_with_request_id(
-                403,
-                "Forbidden",
-                "policy_denied",
-                &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
-                receipt_id,
-            ),
+            request_correlation,
+            &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
         )
-        .await?;
-        return Ok(());
+        .await;
     }
 
     let middleware_path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
@@ -6949,19 +6925,12 @@ async fn handle_forward_proxy_inner(
                 "policy changed before forward middleware evaluation [expected_generation:{middleware_expected_generation} current_generation:{generation}]",
             ),
         );
-        correlation.record_rejection(403, HttpOutcome::Denied, None);
-        respond(
+        return reject_forward_policy_reload(
             client,
-            &build_json_error_response_with_request_id(
-                403,
-                "Forbidden",
-                "policy_denied",
-                &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
-                receipt_id,
-            ),
+            request_correlation,
+            &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
         )
-        .await?;
-        return Ok(());
+        .await;
     }
     let request_id = correlation.request_id().to_string();
     let websocket_chain = forward_websocket_request.then(|| chain.clone());
@@ -7009,7 +6978,7 @@ async fn handle_forward_proxy_inner(
             }
             crate::l7::middleware::MiddlewareApplyResult::RequestTimeout => {
                 emit_activity_simple(activity_tx, true, "middleware");
-                correlation.record_rejection(
+                correlation.reject_inspection(
                     408,
                     HttpOutcome::PlatformError,
                     Some("request_timeout"),
@@ -7025,17 +6994,13 @@ async fn handle_forward_proxy_inner(
                 crate::l7::middleware::close_after_early_response(client).await?;
                 return Ok(());
             }
-            crate::l7::middleware::MiddlewareApplyResult::Denied { denial, failure } => {
+            crate::l7::middleware::MiddlewareApplyResult::Denied {
+                denial,
+                failure,
+                failure_kind,
+            } => {
                 emit_activity_simple(activity_tx, true, "middleware");
-                correlation.record_rejection(
-                    403,
-                    if denial.is_some() {
-                        HttpOutcome::Denied
-                    } else {
-                        HttpOutcome::PlatformError
-                    },
-                    denial.is_none().then_some("request_middleware_failed"),
-                );
+                correlation.reject_request_middleware(denial.is_some(), failure_kind);
                 let response = denial.as_ref().map_or_else(
                     || {
                         build_middleware_failure_response(
@@ -7054,7 +7019,7 @@ async fn handle_forward_proxy_inner(
             }
             crate::l7::middleware::MiddlewareApplyResult::AdmissionExhausted => {
                 emit_activity_simple(activity_tx, true, "middleware");
-                correlation.record_rejection(
+                correlation.reject_inspection(
                     503,
                     HttpOutcome::PlatformError,
                     Some("middleware_admission_exhausted"),
@@ -7099,7 +7064,7 @@ async fn handle_forward_proxy_inner(
             Ok(preflight) => preflight,
             Err(error) => {
                 warn!(error = %error, "Plaintext WebSocket middleware preflight failed");
-                correlation.record_rejection(
+                correlation.reject_inspection(
                     502,
                     HttpOutcome::PlatformError,
                     Some("websocket_preflight_failed"),
@@ -7120,7 +7085,7 @@ async fn handle_forward_proxy_inner(
         };
         crate::l7::middleware::emit_websocket_preflight_events(&l7_ctx, &preflight);
         if preflight.terminal_reason.is_some() {
-            correlation.record_rejection(
+            correlation.reject_inspection(
                 403,
                 if preflight.denial.is_some() {
                     HttpOutcome::Denied
@@ -7171,7 +7136,7 @@ async fn handle_forward_proxy_inner(
         Err(e) => {
             let refusal =
                 e.downcast_ref::<crate::l7::token_grant_injection::TokenGrantInjectionError>();
-            correlation.record_rejection(
+            correlation.reject_inspection(
                 502,
                 HttpOutcome::PlatformError,
                 Some("token_grant_failed"),
@@ -7251,6 +7216,7 @@ async fn handle_forward_proxy_inner(
         && let Err(error) = guard.ensure_current()
     {
         credential_stage.finish(&CredentialPreparation::Stale);
+        correlation.finish_inspection(Outcome::Cancelled);
         correlation.record_failure(HttpOutcome::PlatformError, "credential_generation_stale");
         return Err(error);
     }
@@ -7294,7 +7260,7 @@ async fn handle_forward_proxy_inner(
                 .await?;
                 client.shutdown().await.into_diagnostic()?;
             } else if e.is_endpoint_mismatch() {
-                correlation.record_rejection(403, HttpOutcome::Denied, None);
+                correlation.reject_inspection(403, HttpOutcome::Denied, None);
                 if let Some(observer) = endpoint_observer.as_ref() {
                     observer.observe_credential_failure(true);
                 }
@@ -7329,7 +7295,7 @@ async fn handle_forward_proxy_inner(
                 })
                 .await;
             } else {
-                correlation.record_rejection(
+                correlation.reject_inspection(
                     500,
                     HttpOutcome::PlatformError,
                     Some("credential_injection_failed"),
@@ -7399,19 +7365,12 @@ async fn handle_forward_proxy_inner(
                 .end(openshell_core::proto::MiddlewareSessionEndReason::PolicyReload)
                 .await;
         }
-        correlation.record_rejection(403, HttpOutcome::Denied, None);
-        respond(
+        return reject_forward_policy_reload(
             client,
-            &build_json_error_response_with_request_id(
-                403,
-                "Forbidden",
-                "policy_denied",
-                &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
-                receipt_id,
-            ),
+            request_correlation,
+            &format!("{method} {host_lc}:{port}{telemetry_path} not permitted by policy"),
         )
-        .await?;
-        return Ok(());
+        .await;
     }
     // Plain-HTTP requests dial the destination directly: only TLS (CONNECT)
     // tunnels chain through the corporate proxy, since plain-HTTP forwarding
@@ -7423,7 +7382,11 @@ async fn handle_forward_proxy_inner(
     } else {
         egress::dial_span(&connect_span)
     };
-    let dial_result = connector.connect().instrument(dial_span.clone()).await;
+    correlation.inspection(Timer::pause);
+    let dial_result = metrics::connect(Route::Direct, connector.connect())
+        .instrument(dial_span.clone())
+        .await;
+    correlation.inspection(Timer::resume);
     let mut upstream = match dial_result {
         Ok(s) => {
             if inspected {
@@ -7434,6 +7397,7 @@ async fn handle_forward_proxy_inner(
         Err(e) => {
             egress::mark_error(&dial_span);
             if inspected {
+                correlation.finish_inspection(Outcome::from_io(&e));
                 dial_span.record(
                     "openshell.request.failure_reason",
                     "upstream_connect_failed",
@@ -7495,19 +7459,12 @@ async fn handle_forward_proxy_inner(
                 .end(openshell_core::proto::MiddlewareSessionEndReason::PolicyReload)
                 .await;
         }
-        correlation.record_rejection(403, HttpOutcome::Denied, None);
-        respond(
+        return reject_forward_policy_reload(
             client,
-            &build_json_error_response_with_request_id(
-                403,
-                "Forbidden",
-                "policy_denied",
-                &format!("{method} {host_lc}:{port}{path} not permitted by policy"),
-                receipt_id,
-            ),
+            request_correlation,
+            &format!("{method} {host_lc}:{port}{path} not permitted by policy"),
         )
-        .await?;
-        return Ok(());
+        .await;
     }
 
     let credential_signing = forward_upgrade_config
@@ -7753,6 +7710,29 @@ async fn respond(client: &mut (impl TokioAsyncWrite + Unpin), bytes: &[u8]) -> R
     client.write_all(bytes).await.into_diagnostic()?;
     client.flush().await.into_diagnostic()?;
     Ok(())
+}
+
+async fn reject_forward_policy_reload(
+    client: &mut (impl TokioAsyncWrite + Unpin),
+    correlation: Option<&crate::l7::correlation::RequestCorrelation>,
+    detail: &str,
+) -> Result<()> {
+    let receipt_id = correlation.map(|correlation| {
+        correlation.finish_inspection(Outcome::Cancelled);
+        correlation.record_rejection(403, HttpOutcome::Denied, None);
+        correlation.request_id()
+    });
+    respond(
+        client,
+        &build_json_error_response_with_request_id(
+            403,
+            "Forbidden",
+            "policy_denied",
+            detail,
+            receipt_id,
+        ),
+    )
+    .await
 }
 
 /// Build an HTTP error response with a JSON body.
@@ -13298,6 +13278,12 @@ network_policies:
 
     #[tokio::test]
     async fn dial_upstream_preserves_trailing_dot_in_hostname_connect() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(&[0.001, 0.01, 0.1, 1.0])
+            .unwrap()
+            .build_recorder();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        metrics::describe_latency_histograms();
         // Fake upstream proxy: capture the request line, then 200.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_addr = listener.local_addr().unwrap();
@@ -13337,6 +13323,13 @@ network_policies:
             request.starts_with("CONNECT api.example.com.:443 HTTP/1.1\r\n"),
             "proxy must receive the absolute FQDN: {request}"
         );
+        let rendered = recorder.handle().render();
+        assert!(rendered.lines().any(|line| {
+            line.starts_with("openshell_supervisor_upstream_connect_duration_seconds_count{")
+                && line.contains("route=\"proxy\"")
+                && line.contains("result=\"success\"")
+                && line.ends_with(" 1")
+        }));
     }
 
     #[test]
@@ -17886,6 +17879,40 @@ network_policies:
         assert!(
             !result_str.contains("Connection: close\r\n"),
             "websocket forward proxy must not strip the upgrade token"
+        );
+    }
+
+    #[tokio::test]
+    async fn forward_policy_reload_returns_403_and_records_one_cancelled_inspection() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new()
+            .set_buckets(&[0.001, 0.01])
+            .unwrap()
+            .build_recorder();
+        let _guard = ::metrics::set_default_local_recorder(&recorder);
+        metrics::describe_latency_histograms();
+        let correlation = crate::l7::correlation::RequestCorrelation::new_http(
+            "GET",
+            b"GET /api HTTP/1.1\r\nHost: api.example.test\r\n\r\n",
+            &crate::l7::relay::L7EvalContext::default(),
+        );
+        let mut response = Vec::new();
+        reject_forward_policy_reload(&mut response, Some(&correlation), "policy changed")
+            .await
+            .unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 403 Forbidden\r\n"));
+        drop(correlation);
+
+        let rendered = recorder.handle().render();
+        let counts: Vec<_> = rendered
+            .lines()
+            .filter(|line| {
+                line.starts_with("openshell_supervisor_request_inspection_duration_seconds_count{")
+            })
+            .collect();
+        assert_eq!(counts.len(), 1, "{rendered}");
+        assert!(
+            counts[0].contains("result=\"cancelled\"") && counts[0].ends_with(" 1"),
+            "{rendered}"
         );
     }
 

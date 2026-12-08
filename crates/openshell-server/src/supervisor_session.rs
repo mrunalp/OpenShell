@@ -35,7 +35,7 @@ use crate::config_delivery::MAX_SUPERVISOR_CONFIG_MESSAGE_BYTES;
 use crate::config_delivery::session::{self as config_session, ConfigSessionState};
 use crate::gateway_metrics::{
     self, GaugeSlot, PeerRpc, RelayCapacity, RelayKind, RelayRejection, RelayRoute,
-    RoutedRequestTimer,
+    RoutedRequestTimer, ServiceDiscoveryReportFailure,
 };
 use crate::grpc::provider_readiness::ProviderReadinessEvidence;
 use crate::persistence::{ObjectId, ObjectWorkspace};
@@ -45,6 +45,7 @@ use crate::supervisor_owner::{
 
 const HEARTBEAT_INTERVAL_SECS: u32 = 15;
 const OWNER_RENEW_TIMEOUT: Duration = Duration::from_secs(5);
+const INSTALLATION_ACCEPTANCE_TIMEOUT: Duration = Duration::from_secs(2);
 const RELAY_PENDING_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a stopping replica waits for a redirected supervisor to publish its
 /// replacement session before marking the sandbox not ready.
@@ -2681,8 +2682,7 @@ pub async fn handle_connect_supervisor(
 
     let setup = SessionSetup {
         workspace: sandbox.object_workspace().to_string(),
-        advertises_services: state.config.supervisor_app_listener.enabled
-            && hello.supports_service_advertisements,
+        advertises_services: hello.supports_service_advertisements,
         state: Arc::clone(state),
         sandbox_id,
         instance_id: hello.instance_id,
@@ -2988,6 +2988,29 @@ pub(crate) struct AcceptedSession {
     pub(crate) advertises_services: bool,
 }
 
+async fn accept_service_advertisement(
+    sandbox_id: &str,
+    sequence: u64,
+    acceptance: impl Future<Output = Result<(), Status>>,
+) -> bool {
+    let failure = match tokio::time::timeout(INSTALLATION_ACCEPTANCE_TIMEOUT, acceptance).await {
+        Ok(Ok(())) => return true,
+        Ok(Err(error)) => {
+            debug!(sandbox_id, sequence, %error, "service installation report rejected");
+            ServiceDiscoveryReportFailure::Rejected
+        }
+        Err(_) => {
+            debug!(
+                sandbox_id,
+                sequence, "service installation acceptance timed out; supervisor will retry"
+            );
+            ServiceDiscoveryReportFailure::AcceptanceTimeout
+        }
+    };
+    gateway_metrics::record_service_discovery_report_failure(failure);
+    false
+}
+
 async fn run_session_loop(
     session: &AcceptedSession,
     inbound: &mut (impl tokio_stream::Stream<Item = Result<SupervisorMessage, Status>> + Unpin),
@@ -3052,21 +3075,15 @@ async fn run_session_loop(
                             let accepted = if last_installation.as_ref() == Some(report) {
                                 true
                             } else {
-                                match tokio::time::timeout(Duration::from_secs(2),
-                                    crate::grpc::service_advertisement::accept(state, owner_guard, report)).await {
-                                    Ok(Ok(())) => {
-                                        last_installation = Some(report.clone());
-                                        true
-                                    }
-                                    Ok(Err(error)) => {
-                                        debug!(sandbox_id, sequence = report.lease_sequence, %error, "service installation report rejected");
-                                        false
-                                    }
-                                    Err(_) => {
-                                        debug!(sandbox_id, sequence = report.lease_sequence, "service installation acceptance timed out; supervisor will retry");
-                                        false
-                                    }
+                                let accepted = accept_service_advertisement(
+                                    sandbox_id,
+                                    report.lease_sequence,
+                                    crate::grpc::service_advertisement::accept(state, owner_guard, report),
+                                ).await;
+                                if accepted {
+                                    last_installation = Some(report.clone());
                                 }
+                                accepted
                             };
                             if accepted {
                                 let ack = GatewayMessage { payload: Some(gateway_message::Payload::ServiceAdvertisementAck(
@@ -3250,6 +3267,23 @@ mod tests {
     use http_body_util::{BodyExt, Empty, StreamBody};
     use std::convert::Infallible;
 
+    #[tokio::test(start_paused = true)]
+    async fn service_advertisement_failures_are_counted_at_the_gateway() {
+        let metrics = MetricsCapture::install();
+        let rejection =
+            std::future::ready(Err(Status::failed_precondition("configuration replaced")));
+        assert!(!accept_service_advertisement("sandbox", 1, rejection).await);
+        assert!(!accept_service_advertisement("sandbox", 1, std::future::pending()).await);
+        assert!(accept_service_advertisement("sandbox", 1, std::future::ready(Ok(()))).await);
+
+        for reason in ["rejected", "acceptance_timeout"] {
+            let series = format!(
+                "openshell_server_service_discovery_report_failures_total{{reason=\"{reason}\"}}"
+            );
+            assert_eq!(metrics.value(&series), Some(1));
+        }
+    }
+
     async fn state_with_sandbox(sandbox_id: &str) -> Arc<ServerState> {
         let state = crate::grpc::test_support::test_server_state().await;
         state
@@ -3292,6 +3326,45 @@ mod tests {
                 .supervisor_sessions
                 .is_current_session("sb-legacy", &accepted.session_id)
         );
+    }
+
+    #[tokio::test]
+    async fn negotiated_installation_reports_reach_a_disabled_listener() {
+        use openshell_core::proto::{SandboxServiceRoute, SupervisorServiceAdvertisement};
+
+        let state = state_with_sandbox("sb-app-disabled").await;
+        assert!(!state.config.supervisor_app_listener.enabled);
+        let mut harness = crate::grpc::test_support::connect_supervisor_stream(
+            &state,
+            "sb-app-disabled",
+            StreamFeatures::AdvertiseServices,
+        )
+        .await
+        .expect("supervisor can connect when the app listener is disabled");
+        assert!(matches!(
+            first_gateway_message(&mut harness).await.payload,
+            Some(gateway_message::Payload::SessionAccepted(_))
+        ));
+
+        for (lease_sequence, routes) in [(1, vec![SandboxServiceRoute::default()]), (2, vec![])] {
+            harness
+                .outbound
+                .send(SupervisorMessage {
+                    payload: Some(supervisor_message::Payload::ServiceAdvertisement(
+                        SupervisorServiceAdvertisement {
+                            lease_sequence,
+                            routes,
+                            ..Default::default()
+                        },
+                    )),
+                })
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            first_gateway_message(&mut harness).await.payload,
+            Some(gateway_message::Payload::ServiceAdvertisementAck(ack)) if ack.sequence == 2
+        ));
     }
 
     #[tokio::test]
@@ -6050,9 +6123,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_and_rejected_installation_reports_receive_no_ack() {
+    async fn installation_reports_require_capability_and_only_accepted_reports_receive_an_ack() {
         use crate::grpc::service_advertisement::{OBJECT_TYPE, test_support::installed_fixture};
-        for enabled in [false, true] {
+        let rejected =
+            "openshell_server_service_discovery_report_failures_total{reason=\"rejected\"}";
+        for (enabled, advertises_services) in [(false, false), (false, true), (true, true)] {
             let (mut state, mut owner, mut report) = installed_fixture().await;
             if !enabled {
                 Arc::get_mut(&mut state)
@@ -6080,14 +6155,29 @@ mod tests {
                 tx,
                 supports_session_redirect: false,
                 pushes_config: false,
-                advertises_services: enabled,
+                advertises_services,
             };
-            let mut inbound = futures::stream::iter([Ok(SupervisorMessage {
-                payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)),
-            })]);
+            let mut withdrawal = report.clone();
+            withdrawal.lease_sequence += 1;
+            withdrawal.routes.clear();
+            let withdrawal_sequence = withdrawal.lease_sequence;
+            let mut reports = vec![report];
+            if !enabled {
+                reports.push(withdrawal);
+            }
+            let mut inbound = futures::stream::iter(reports.into_iter().map(|report| {
+                Ok(SupervisorMessage {
+                    payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)),
+                })
+            }));
             let (_shutdown, shutdown_rx) = oneshot::channel();
+            let metrics = MetricsCapture::install();
             run_session_loop(&session, &mut inbound, shutdown_rx, &mut owner).await;
+            if !enabled && advertises_services {
+                assert_installation_ack(&mut replies, withdrawal_sequence).await;
+            }
             assert!(replies.try_recv().is_err());
+            assert_eq!(metrics.value(rejected), advertises_services.then_some(1));
             assert!(
                 state
                     .store

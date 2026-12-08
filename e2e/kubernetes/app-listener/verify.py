@@ -42,6 +42,9 @@ def main():
     parser.add_argument("--domain", default="services.example.com")
     parser.add_argument("--port", default="9443")
     parser.add_argument(
+        "--metrics-port", type=int, help="Shared supervisor metrics port"
+    )
+    parser.add_argument(
         "--disabled",
         action="store_true",
         help="Check a disabled listener and continued gateway application ingress",
@@ -110,6 +113,38 @@ def main():
     def hostname(name, service="web"):
         return (
             f"default--{name}" + (f"--{service}" if service else "") + "." + args.domain
+        )
+
+    def check_metrics(ip):
+        deadline = time.monotonic() + 60
+        prefix_name = "openshell_supervisor_app_listener_services_"
+        expected = {prefix_name + "registered 2", prefix_name + "advertised 2"}
+        while time.monotonic() < deadline:
+            result = run(
+                [
+                    *k,
+                    "exec",
+                    prefix + "-allowed",
+                    "--",
+                    "python",
+                    "/test/client.py",
+                    "metrics",
+                    ip,
+                    str(args.metrics_port),
+                    "unused",
+                ],
+                check=False,
+                timeout=15,
+            )
+            if result.returncode == 0 and expected.issubset(result.stdout.splitlines()):
+                print(
+                    "PASS supervisor metrics scrape sees both installed and acknowledged services",
+                    flush=True,
+                )
+                return
+            time.sleep(1)
+        raise AssertionError(
+            f"missing supervisor inventory at {ip}: {result.stdout}\n{result.stderr}"
         )
 
     def pods():
@@ -485,7 +520,9 @@ def main():
                                         }
                                     ],
                                     "ports": [
-                                        {"protocol": "TCP", "port": int(args.port)}
+                                        {"protocol": "TCP", "port": port}
+                                        for port in (int(args.port), args.metrics_port)
+                                        if port is not None
                                     ],
                                 }
                             ],
@@ -510,6 +547,8 @@ def main():
             ip = pod["status"]["podIP"]
             host = hostname(name)
             print("PASS unique serving supervisor and named HTTP route", flush=True)
+            if args.metrics_port is not None:
+                check_metrics(ip)
             services = json.loads(run([*k, "get", "services", "-o", "json"]).stdout)
             app_services = [
                 service

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -13,9 +13,10 @@ use metrics_util::MetricKind;
 use metrics_util::registry::{Registry, Storage};
 use opentelemetry::{KeyValue, metrics as otel};
 
-use super::LATENCY_BUCKETS_SECONDS;
-
 type Descriptions = Mutex<HashMap<(MetricKind, KeyName), (SharedString, &'static str)>>;
+
+/// Metric names and the explicit bucket boundaries they share.
+pub type HistogramBuckets = (&'static [&'static str], &'static [f64]);
 
 pub struct OtlpRecorder {
     instruments: Registry<Key, Instruments>,
@@ -23,11 +24,17 @@ pub struct OtlpRecorder {
 }
 
 impl OtlpRecorder {
-    pub(crate) fn new(meter: otel::Meter) -> Self {
+    /// Each entry in `buckets` sets the explicit boundaries for its metric names.
+    /// Other histograms use the OpenTelemetry SDK's numeric defaults from 0 to
+    /// 10,000. These boundaries are too wide for typical latencies in seconds,
+    /// so a seconds histogram without explicit boundaries logs a warning.
+    pub fn new(meter: otel::Meter, buckets: &'static [HistogramBuckets]) -> Self {
         let descriptions = Arc::new(Descriptions::default());
         let instruments = Registry::new(Instruments {
             meter,
             descriptions: Arc::clone(&descriptions),
+            buckets,
+            warned_histograms: Mutex::new(HashSet::new()),
         });
         Self {
             instruments,
@@ -75,6 +82,8 @@ impl Recorder for OtlpRecorder {
 struct Instruments {
     meter: otel::Meter,
     descriptions: Arc<Descriptions>,
+    buckets: &'static [HistogramBuckets],
+    warned_histograms: Mutex<HashSet<KeyName>>,
 }
 
 impl Instruments {
@@ -134,8 +143,24 @@ impl Storage<Key> for Instruments {
             .f64_histogram(key.name_shared().into_inner())
             .with_description(description)
             .with_unit(unit);
-        if key.name().ends_with("_seconds") {
-            builder = builder.with_boundaries(LATENCY_BUCKETS_SECONDS.to_vec());
+        if let Some((_, boundaries)) = self
+            .buckets
+            .iter()
+            .find(|(names, _)| names.contains(&key.name()))
+        {
+            builder = builder.with_boundaries(boundaries.to_vec());
+        } else if key.name().ends_with("_seconds") || unit == ucum_unit(Unit::Seconds) {
+            let first_registration = self
+                .warned_histograms
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.name_shared());
+            if first_registration {
+                tracing::warn!(
+                    metric = key.name(),
+                    "OTLP histogram in seconds has no explicit buckets. Using SDK defaults."
+                );
+            }
         }
         Arc::new(HistogramSeries {
             instrument: builder.build(),
@@ -234,8 +259,53 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use opentelemetry::metrics::MeterProvider as _;
+    use tracing_subscriber::prelude::*;
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn warns_once_per_seconds_histogram_without_explicit_buckets() {
+        #[derive(Clone, Default)]
+        struct WarningCount(Arc<AtomicU64>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarningCount {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let warnings = WarningCount::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        let provider = opentelemetry_sdk::metrics::SdkMeterProvider::default();
+        let recorder = OtlpRecorder::new(
+            provider.meter("test"),
+            &[(&["configured_seconds"], &[0.1, 1.0])],
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            metrics::with_local_recorder(&recorder, || {
+                metrics::histogram!("configured_seconds").record(0.1);
+                metrics::histogram!("unconfigured_count").record(1.0);
+                assert_eq!(warnings.0.load(Ordering::Relaxed), 0);
+
+                for result in ["success", "timeout"] {
+                    metrics::histogram!("unconfigured_seconds", "result" => result).record(0.1);
+                }
+                assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
+
+                metrics::describe_histogram!("unconfigured_duration", Unit::Seconds, "Duration.");
+                metrics::histogram!("unconfigured_duration").record(0.1);
+                assert_eq!(warnings.0.load(Ordering::Relaxed), 2);
+            });
+        });
+    }
 
     struct PausedMeasurement {
         entered: mpsc::Sender<()>,

@@ -24,7 +24,7 @@ Enable the scrape listener in one of these ways:
   for example `metrics_bind_address = "0.0.0.0:9090"`. Refer to
   [Gateway Configuration](/how-it-works/gateways/configuration).
 - On the command line, pass `--metrics-port` or set `OPENSHELL_METRICS_PORT`.
-  The standalone gateway binary defaults to `0`, which disables the endpoint.
+  The listener uses the gateway's bind IP. The standalone gateway binary defaults to `0`, which disables the endpoint.
 - In the Helm chart, set `service.metricsPort`, which defaults to `9090`. The
   chart renders the TOML key, a container port named `metrics`, and a
   `metrics` port on the gateway Service. Set it to `0` to disable the
@@ -257,6 +257,14 @@ limits. `openshell_server_routed_request_attempts_total` starts with seven
 combinations, and three other peer operations with `relay_kind="none"`. Other outcomes and codes,
 and every histogram, appear after their first sample, so write alert expressions
 that tolerate absent series.
+
+## Service Discovery Metrics
+
+`openshell_server_service_discovery_report_failures_total{reason}` counts failed
+attempts by the gateway to accept a service discovery report, including retries.
+The reason is `rejected` when acceptance returns an error or `acceptance_timeout`
+when it exceeds two seconds. A report can also produce a missing acknowledgement
+on the [shared supervisor](/observability/supervisor-metrics#metric-catalog).
 
 ## Request and Readiness Metrics
 

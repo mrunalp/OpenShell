@@ -157,7 +157,12 @@ pub async fn accept(
     report: &SupervisorServiceAdvertisement,
 ) -> Result<(), Status> {
     if !state.config.supervisor_app_listener.enabled {
-        return Ok(());
+        if report.routes.is_empty() {
+            return Ok(());
+        }
+        return Err(Status::failed_precondition(
+            "supervisor app listener is disabled",
+        ));
     }
     if report.routes.len() > MAX_ROUTES {
         return Err(Status::resource_exhausted(
@@ -959,6 +964,21 @@ mod tests {
             .await
             .unwrap();
         assert!(accept(&state, &owner, &report).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn disabled_listener_refuses_to_acknowledge_nonempty_installation() {
+        let (mut state, owner, report) = installed_fixture().await;
+        Arc::get_mut(&mut state)
+            .unwrap()
+            .config
+            .supervisor_app_listener
+            .enabled = false;
+        let status = accept(&state, &owner, &report).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+        accept(&state, &owner, &SupervisorServiceAdvertisement::default())
+            .await
+            .unwrap();
     }
 
     #[test]

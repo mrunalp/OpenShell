@@ -39,8 +39,11 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::StreamExt;
 use tracing::{debug, info, warn};
 
+use openshell_core::app_listener::InstallationSnapshot;
 use openshell_core::grpc_client;
 use openshell_core::transport_errors::is_expected_transport_close_status;
+
+use crate::installation_metrics::{ReportAttempt, ReportOutcome};
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -466,8 +469,9 @@ struct SessionConfig {
 /// snapshot remains valid until attachment or configuration changes.
 struct InstallationReports {
     source: openshell_core::app_listener::InstallationSource,
-    last_snapshot: Option<openshell_core::proto::SupervisorServiceAdvertisement>,
-    pending: Option<openshell_core::proto::SupervisorServiceAdvertisement>,
+    last_snapshot: Option<InstallationSnapshot>,
+    pending: Option<InstallationSnapshot>,
+    attempt: Option<ReportAttempt>,
     sequence: u64,
     retry_at: tokio::time::Instant,
     retry_delay: Duration,
@@ -479,6 +483,7 @@ impl InstallationReports {
             source,
             last_snapshot: None,
             pending: None,
+            attempt: None,
             sequence: 0,
             retry_at: tokio::time::Instant::now(),
             retry_delay: INSTALLATION_RETRY_INITIAL,
@@ -492,9 +497,10 @@ impl InstallationReports {
                 .sequence
                 .checked_add(1)
                 .ok_or("installation sequence exhausted")?;
-            let mut report = snapshot.clone();
-            report.lease_sequence = self.sequence;
-            self.pending = Some(report);
+            let mut pending = snapshot.clone();
+            pending.report.lease_sequence = self.sequence;
+            self.finish_attempt(ReportOutcome::Superseded);
+            self.pending = Some(pending);
             self.last_snapshot = Some(snapshot);
             self.retry_at = tokio::time::Instant::now();
             self.retry_delay = INSTALLATION_RETRY_INITIAL;
@@ -503,20 +509,57 @@ impl InstallationReports {
     }
 
     fn next_report(&mut self) -> Option<openshell_core::proto::SupervisorServiceAdvertisement> {
-        let report = self.pending.clone()?;
+        let report = self.pending.as_ref()?.report.clone();
+        self.attempt = Some(ReportAttempt::start(
+            report.routes.is_empty(),
+            self.attempt.take(),
+        ));
         self.retry_at = tokio::time::Instant::now() + self.retry_delay;
         self.retry_delay = (self.retry_delay * 2).min(INSTALLATION_RETRY_MAX);
         Some(report)
     }
 
     fn acknowledge(&mut self, sequence: u64) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|report| report.lease_sequence == sequence)
+        if self.attempt.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.report.lease_sequence == sequence)
         {
-            self.pending = None;
+            let pending = self.pending.take().expect("checked pending sequence");
+            self.source.acknowledge(&pending);
+            self.finish_attempt(ReportOutcome::Accepted);
         }
+    }
+
+    async fn send_pending(
+        &mut self,
+        tx: &mpsc::Sender<SupervisorMessage>,
+    ) -> Result<(), &'static str> {
+        if let Some(report) = self.next_report()
+            && tx
+                .send(SupervisorMessage {
+                    payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)),
+                })
+                .await
+                .is_err()
+        {
+            self.finish_attempt(ReportOutcome::SendFailed);
+            return Err("outbound channel closed");
+        }
+        Ok(())
+    }
+
+    fn finish_attempt(&mut self, outcome: ReportOutcome) {
+        if let Some(attempt) = self.attempt.take() {
+            attempt.finish(outcome);
+        }
+    }
+}
+
+impl Drop for InstallationReports {
+    fn drop(&mut self) {
+        self.finish_attempt(ReportOutcome::SessionClosed);
     }
 }
 
@@ -924,9 +967,8 @@ async fn run_single_session(
                 }
             }
             () = tokio::time::sleep_until(retry_at), if installations.as_ref().is_some_and(|r| r.pending.is_some()) => {
-                if let Some(report) = installations.as_mut().and_then(InstallationReports::next_report) {
-                    tx.send(SupervisorMessage { payload: Some(supervisor_message::Payload::ServiceAdvertisement(report)) })
-                        .await.map_err(|_| "outbound channel closed")?;
+                if let Some(reports) = installations.as_mut() {
+                    reports.send_pending(&tx).await?;
                 }
             }
             _ = heartbeat_interval.tick() => {
@@ -2166,14 +2208,13 @@ mod installation_report_tests {
 
     #[tokio::test(start_paused = true)]
     async fn unacknowledged_reports_back_off_and_new_installations_send_immediately() {
-        let snapshot = Arc::new(std::sync::Mutex::new(
-            openshell_core::proto::SupervisorServiceAdvertisement::default(),
-        ));
+        let snapshot = Arc::new(std::sync::Mutex::new(InstallationSnapshot::default()));
         let view = snapshot.clone();
         let (_updates, changes) = watch::channel(());
         let source = openshell_core::app_listener::InstallationSource::new(
             Arc::new(move || view.lock().unwrap().clone()),
             changes,
+            Arc::new(|_| {}),
         );
         let mut reports = InstallationReports::new(source);
         reports.refresh().unwrap();
@@ -2189,7 +2230,7 @@ mod installation_report_tests {
         let backed_off_until = reports.retry_at;
         reports.refresh().unwrap();
         assert_eq!(reports.retry_at, backed_off_until);
-        snapshot.lock().unwrap().config_revision = 2;
+        snapshot.lock().unwrap().report.config_revision = 2;
         reports.refresh().unwrap();
         assert_eq!(reports.retry_at, tokio::time::Instant::now());
         reports.acknowledge(1);
@@ -2202,22 +2243,42 @@ mod installation_report_tests {
         assert!(reports.next_report().is_none());
     }
 
-    #[test]
-    fn acknowledgement_stops_retries_and_cannot_acknowledge_a_newer_snapshot() {
-        let snapshot = Arc::new(std::sync::Mutex::new(
-            openshell_core::proto::SupervisorServiceAdvertisement::default(),
-        ));
+    #[tokio::test(start_paused = true)]
+    async fn acknowledgement_stops_retries_and_cannot_acknowledge_a_newer_snapshot() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        crate::installation_metrics::describe_and_initialize();
+        let initial = recorder.handle().render();
+        let reports = initial.lines().filter(|line| {
+            line.starts_with("openshell_supervisor_service_discovery_reports_total{")
+                && line.ends_with(" 0")
+        });
+        assert_eq!(reports.count(), 10);
+        let snapshot = Arc::new(std::sync::Mutex::new(InstallationSnapshot::default()));
         let view = snapshot.clone();
         let (_updates, changes) = watch::channel(());
+        let acknowledgements = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ack_sequences = acknowledgements.clone();
         let source = openshell_core::app_listener::InstallationSource::new(
             Arc::new(move || view.lock().unwrap().clone()),
             changes,
+            Arc::new(move |snapshot| {
+                ack_sequences
+                    .lock()
+                    .unwrap()
+                    .push(snapshot.report.lease_sequence);
+            }),
         );
+        let (tx, _outbound) = mpsc::channel(3);
         let mut reports = InstallationReports::new(source.clone());
         reports.refresh().unwrap();
-        assert_eq!(reports.pending.as_ref().unwrap().lease_sequence, 1);
+        assert_eq!(reports.pending.as_ref().unwrap().report.lease_sequence, 1);
         reports.refresh().unwrap();
         assert_eq!(reports.sequence, 1);
+        reports.send_pending(&tx).await.unwrap();
+        tokio::time::sleep_until(reports.retry_at).await;
+        reports.send_pending(&tx).await.unwrap();
+        tokio::time::advance(Duration::from_millis(250)).await;
         reports.acknowledge(1);
         assert!(reports.pending.is_none());
         reports.refresh().unwrap();
@@ -2225,17 +2286,92 @@ mod installation_report_tests {
             reports.pending.is_none(),
             "unchanged snapshots need no renewal"
         );
-        snapshot.lock().unwrap().config_revision = 2;
+        snapshot.lock().unwrap().report.config_revision = 2;
         reports.refresh().unwrap();
+        reports.send_pending(&tx).await.unwrap();
         reports.acknowledge(1);
-        assert_eq!(reports.pending.as_ref().unwrap().lease_sequence, 2);
+        assert_eq!(reports.pending.as_ref().unwrap().report.lease_sequence, 2);
+        tokio::time::advance(Duration::from_millis(250)).await;
         reports.acknowledge(2);
         assert!(reports.pending.is_none());
+        assert_eq!(*acknowledgements.lock().unwrap(), [1, 2]);
+        let rendered = recorder.handle().render();
+        let samples = rendered
+            .lines()
+            .filter(|line| {
+                line.starts_with("openshell_supervisor_service_discovery_reports_total{")
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            samples
+                .iter()
+                .any(|line| line.contains("reason=\"ack_timeout\"") && line.ends_with(" 1"))
+        );
+        assert!(
+            samples
+                .iter()
+                .any(|line| line.contains("outcome=\"accepted\"") && line.ends_with(" 2"))
+        );
+        for (outcome, elapsed) in [("accepted", "2.5"), ("failed", "2")] {
+            assert!(
+                rendered.lines().any(|line| {
+                    line.starts_with(&format!(
+                        "{}_sum{{",
+                        crate::installation_metrics::REPORT_DURATION
+                    )) && line.contains(&format!("outcome=\"{outcome}\""))
+                        && line.ends_with(&format!(" {elapsed}"))
+                }),
+                "{rendered}"
+            );
+        }
         let mut reconnected = InstallationReports::new(source);
         reconnected.refresh().unwrap();
         assert!(
             reconnected.pending.is_some(),
             "a new session resynchronizes the attachment"
         );
+    }
+
+    #[tokio::test]
+    async fn coalesced_suspend_and_reinstall_requires_a_new_acknowledgement() {
+        let original = InstallationSnapshot {
+            generation: 1,
+            report: openshell_core::proto::SupervisorServiceAdvertisement {
+                configuration_instance_id: "configuration".into(),
+                config_revision: 1,
+                ..Default::default()
+            },
+        };
+        let (changes, snapshots) = watch::channel(original.clone());
+        let (notifier, notifications) = watch::channel(());
+        let source = openshell_core::app_listener::InstallationSource::new(
+            Arc::new(move || snapshots.borrow().clone()),
+            notifications,
+            Arc::new(|_| {}),
+        );
+        let (tx, _outbound) = mpsc::channel(2);
+        let mut reports = InstallationReports::new(source);
+        reports.refresh().unwrap();
+        reports.send_pending(&tx).await.unwrap();
+        reports.acknowledge(1);
+        assert!(reports.pending.is_none());
+
+        changes.send_replace(InstallationSnapshot {
+            generation: 2,
+            ..Default::default()
+        });
+        notifier.send_replace(());
+        changes.send_replace(InstallationSnapshot {
+            generation: 3,
+            ..original
+        });
+        notifier.send_replace(());
+        reports.source.changed().await.unwrap();
+        reports.refresh().unwrap();
+        reports.send_pending(&tx).await.unwrap();
+        reports.acknowledge(1);
+        assert_eq!(reports.pending.as_ref().unwrap().report.lease_sequence, 2);
+        reports.acknowledge(2);
+        assert!(reports.pending.is_none());
     }
 }

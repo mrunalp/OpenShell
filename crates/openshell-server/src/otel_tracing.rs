@@ -37,7 +37,7 @@ use tracing::Subscriber;
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::config_file::{OtlpCollectorConfig, OtlpConfig};
-use crate::gateway_metrics::OtlpRecorder;
+use crate::gateway_metrics::{OTLP_HISTOGRAM_BUCKETS, OtlpRecorder};
 
 /// `service.name` reported when the config file does not override it.
 const DEFAULT_SERVICE_NAME: &str = "openshell-gateway";
@@ -245,7 +245,10 @@ impl OtlpExport {
                 tls: collector.tls.clone(),
             });
         let provider = target.meter_provider()?;
-        let recorder = OtlpRecorder::new(provider.meter(INSTRUMENTATION_SCOPE));
+        let recorder = OtlpRecorder::new(
+            provider.meter(INSTRUMENTATION_SCOPE),
+            OTLP_HISTOGRAM_BUCKETS,
+        );
         self.metrics = Some(Signal {
             endpoint: target.endpoint().to_string(),
             protocol: collector.protocol,

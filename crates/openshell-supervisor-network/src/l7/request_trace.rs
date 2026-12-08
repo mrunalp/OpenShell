@@ -11,6 +11,9 @@ use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 
 use super::correlation::HttpOutcome;
+use crate::metrics::Timer;
+#[cfg(test)]
+use crate::metrics::{Scope, Stage};
 
 const MAX_TRACEPARENT_BYTES: usize = 256;
 
@@ -19,6 +22,7 @@ pub(super) struct RequestTrace {
     span: Span,
     outcome: &'static str,
     failure_reason: Option<&'static str>,
+    pub(super) inspection: Option<Timer>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,12 +55,31 @@ impl RequestStage {
 }
 
 impl RequestTrace {
+    #[cfg(test)]
     pub(super) fn new(
         request_id: &str,
         method: &str,
         host: &str,
         port: u16,
         raw_request: &[u8],
+    ) -> Self {
+        Self::with_inspection(
+            request_id,
+            method,
+            host,
+            port,
+            raw_request,
+            Timer::new(Stage::Inspection(Scope::Request, "http")),
+        )
+    }
+
+    pub(super) fn with_inspection(
+        request_id: &str,
+        method: &str,
+        host: &str,
+        port: u16,
+        raw_request: &[u8],
+        inspection: Timer,
     ) -> Self {
         let span = tracing::info_span!(
             parent: None,
@@ -84,6 +107,7 @@ impl RequestTrace {
             span,
             outcome: "incomplete",
             failure_reason: None,
+            inspection: Some(inspection),
         }
     }
 

@@ -14,7 +14,7 @@ OpenShell produces three kinds of observability signals: traces, metrics, and OC
 |---|---|---|
 | Traces | Gateway, compute drivers, sandbox supervisors | OTLP collector |
 | Agent traces | Agents, relayed by sandbox supervisors | OTLP collector |
-| Metrics | Gateway | Prometheus scrape, optional OTLP push |
+| Metrics | Gateway, shared supervisors | Prometheus scrape, optional OTLP push |
 | OCSF events, shorthand | Gateway, sandbox supervisors | Gateway console, `openshell logs`, supervisor log file |
 | OCSF events, JSONL | Gateway, sandbox supervisors | Local file |
 | OCSF events, OTLP | Gateway, sandbox supervisors | OTLP collector |
@@ -23,7 +23,7 @@ The examples on this page are `gateway.toml` tables. In the Helm chart, set each
 
 ## OTLP Collectors
 
-Configure OTLP export in `gateway.toml`. The gateway exports its own signals and passes each collector's settings to the compute drivers and sandbox supervisors it starts. Supervisors export their own signals and relay the agent's traces directly, so each collector must be reachable from sandboxes as well as from the gateway.
+Configure gateway collectors in `gateway.toml`. The gateway exports its own signals and passes trace and log collector settings to the compute drivers and sandbox supervisors it starts. Supervisors export their own signals and relay the agent's traces directly. Configure metrics export on each shared supervisor process as described in [Supervisor Metrics](/observability/supervisor-metrics).
 
 ![OpenShell OTLP collectors. The gateway and its compute drivers export spans to the trace collector, and the gateway exports its OCSF events to the OCSF collector. The gateway gives each sandbox supervisor its collector settings with the launch credentials. The supervisor exports its own spans and OCSF events to the same collectors. The network-isolated agent sends OTLP/HTTP to the supervisor's agent trace relay, which tags the spans with the sandbox ID and forwards them to the agent trace collector.](../images/openshell-otlp-collectors.svg)
 
@@ -68,7 +68,7 @@ While the relay is on, every workload process gets `OTEL_EXPORTER_OTLP_ENDPOINT`
 
 The gateway serves Prometheus metrics for API requests, readiness, gateway interceptors, OCSF output, and multi-replica capacity, on a listener separate from its API. Use them to alert on saturation and to choose autoscaling signals.
 
-To push these metrics to an OTLP collector independently of the scrape
+To push gateway metrics to an OTLP collector independently of the scrape
 listener, refer to [OTLP Metrics](/how-it-works/gateways/configuration#otlp-metrics).
 
 To enable the listener, set `metrics_bind_address` in `gateway.toml`:
@@ -79,6 +79,8 @@ metrics_bind_address = "0.0.0.0:9090"
 ```
 
 The port is an example. Until the listener is enabled, the gateway serves no metrics. The endpoint has no authentication, so restrict who can reach it. For metric names, deployment defaults, the catalog, and scrape configuration, refer to [Gateway Metrics](/observability/gateway-metrics).
+
+Shared supervisors expose app-listener inventory and discovery report metrics per process. See the Prometheus and direct OTLP setup in [Supervisor Metrics](/observability/supervisor-metrics).
 
 ## OCSF Events
 
