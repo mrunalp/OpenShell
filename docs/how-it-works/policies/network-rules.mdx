@@ -168,10 +168,33 @@ connection or request, and every matching rule adds the access it allows. A
 matching deny rule takes precedence over any allow, regardless of where either
 appears in the file. If one matching rule inspects requests and another does
 not, OpenShell inspects the connection, and the rule without `protocol` adds no
-request access. Endpoints that can match the same host and port must also agree
-on settings such as `tls` and `allowed_ips`, or OpenShell rejects the policy.
+request access.
 
-For example, suppose one rule allows `GET /repos/**` on a host and another rule
+Settings such as `tls`, `allowed_ips`, `protocol`, and credentials come from the
+most specific endpoint that matches the connection or request, including its
+binary. An endpoint that names a host takes precedence over an endpoint without
+`host` at connection time, using its own `allowed_ips` (or hostname resolution
+if omitted) instead of inheriting the hostless list. Because host precedence
+applies before path selection, a hosted endpoint with a `path` filter shadows
+the hostless configuration for the entire connection. Among equally host-scoped
+endpoints, a more specific `path` takes precedence.
+
+A more specific endpoint must preserve every broader endpoint's restrictions:
+OpenShell rejects the policy if it drops TLS termination (`tls: skip`), drops
+L7 inspection or switches to `tcp` or `sql`, weakens `enforcement` (`enforce` to
+`audit`), switches away from a specialized parser that defines `deny_rules`, or
+relaxes parser limits or L7 credential guards. Equally specific overlapping
+endpoints must agree on these settings, and overlapping inspected endpoints must
+agree on credential signing, credential rewriting, and same-protocol parser
+options.
+
+For example, a rule without `host` that allows public addresses on port 443 can
+coexist with a provider rule for `api.example.com`. Requests from the provider's
+binaries to `api.example.com` use the provider endpoint's address rules,
+inspection, and credentials, while other hosts and binaries use the hostless
+rule.
+
+Similarly, suppose one rule allows `GET /repos/**` on a host and another rule
 for the same host, port, and binary denies `GET /repos/private/**`. OpenShell
 denies requests under `/repos/private/`. When you restrict access, review every
 rule that could allow the request, including rules that providers contribute.
@@ -425,7 +448,9 @@ internal_api:
 When an endpoint sets `allowed_ips`, every address its hostname resolves to must
 fall within the list, including public addresses. Account for DNS rotation and
 service failover before pinning addresses. All endpoints that share a host and
-port must use the same `allowed_ips` list.
+port must use the same `allowed_ips` list. An endpoint that names a host uses
+its own `allowed_ips` (or hostname resolution if omitted) when it overlaps an
+endpoint without `host`. Refer to [Overlapping Rules](#overlapping-rules).
 
 Verify that a request to the service succeeds. If it is denied, the sandbox log
 shows the resolved address and reason. Review both the hostname and the address

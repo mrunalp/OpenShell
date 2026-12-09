@@ -5195,16 +5195,7 @@ fn parse_allowed_ips(raw: &[String]) -> std::result::Result<Vec<ipnet::IpNet>, S
     let mut errors = Vec::new();
 
     for entry in raw {
-        // Try as CIDR first, then as bare IP (convert to /32 or /128)
-        let parsed = entry.parse::<ipnet::IpNet>().or_else(|_| {
-            entry
-                .parse::<IpAddr>()
-                .map(|ip| match ip {
-                    IpAddr::V4(v4) => ipnet::IpNet::V4(ipnet::Ipv4Net::from(v4)),
-                    IpAddr::V6(v6) => ipnet::IpNet::V6(ipnet::Ipv6Net::from(v6)),
-                })
-                .map_err(|_| ())
-        });
+        let parsed = openshell_core::net::parse_ip_net(entry);
 
         match parsed {
             Ok(n) => {
@@ -5238,7 +5229,7 @@ fn parse_allowed_ips(raw: &[String]) -> std::result::Result<Vec<ipnet::IpNet>, S
                 }
                 nets.push(n);
             }
-            Err(()) => errors.push(format!("invalid CIDR/IP in allowed_ips: {entry}")),
+            Err(_) => errors.push(format!("invalid CIDR/IP in allowed_ips: {entry}")),
         }
     }
 
@@ -9076,7 +9067,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
 network_policies:
   other_binary:
     name: other_binary
-    endpoints: [{{ host: db.service.example, port: 5432, protocol: tcp }}]
+    endpoints: [{{ host: db.service.example, port: 5432, protocol: tcp{allowed_ips} }}]
     binaries: [{{ path: {other_binary} }}]
   caller:
     name: caller

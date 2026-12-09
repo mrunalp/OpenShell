@@ -7320,15 +7320,11 @@ fn policy_record_to_revision(
 }
 
 fn allowed_ip_is_internal(entry: &str) -> bool {
-    use openshell_core::net::{is_always_blocked_net, is_internal_net};
+    use openshell_core::net::{is_always_blocked_net, is_internal_net, parse_ip_net};
 
-    let parsed = entry.parse::<ipnet::IpNet>().or_else(|_| {
-        entry.parse::<IpAddr>().map(|ip| match ip {
-            IpAddr::V4(v4) => ipnet::IpNet::V4(ipnet::Ipv4Net::from(v4)),
-            IpAddr::V6(v6) => ipnet::IpNet::V6(ipnet::Ipv6Net::from(v6)),
-        })
-    });
-    let Ok(net) = parsed else {
+    // Must parse the same way the sandbox's `parse_allowed_ips` does (including
+    // whitespace trimming), or an entry the sandbox honors can skip this check.
+    let Ok(net) = parse_ip_net(entry) else {
         return false;
     };
 
@@ -7452,21 +7448,16 @@ fn validate_host_not_always_blocked(host: &str) -> Result<(), Status> {
 }
 
 fn validate_rule_not_always_blocked(rule: &NetworkPolicyRule) -> Result<(), Status> {
-    use openshell_core::net::is_always_blocked_net;
-    use std::net::IpAddr;
+    use openshell_core::net::{is_always_blocked_net, parse_ip_net};
 
     for ep in &rule.endpoints {
         validate_host_not_always_blocked(&ep.host)?;
 
-        // Check allowed_ips entries.
+        // Check allowed_ips entries. Must parse the same way the sandbox's
+        // `parse_allowed_ips` does (including whitespace trimming), or an
+        // entry the sandbox honors can skip this check.
         for entry in &ep.allowed_ips {
-            let parsed = entry.parse::<ipnet::IpNet>().or_else(|_| {
-                entry.parse::<IpAddr>().map(|ip| match ip {
-                    IpAddr::V4(v4) => ipnet::IpNet::V4(ipnet::Ipv4Net::from(v4)),
-                    IpAddr::V6(v6) => ipnet::IpNet::V6(ipnet::Ipv6Net::from(v6)),
-                })
-            });
-            if let Ok(net) = parsed
+            if let Ok(net) = parse_ip_net(entry)
                 && is_always_blocked_net(net)
             {
                 return Err(Status::invalid_argument(format!(
@@ -13678,6 +13669,86 @@ mod tests {
         assert_eq!(error.code(), Code::FailedPrecondition);
         assert!(error.message().contains("api.example.com"));
         assert!(error.message().contains("tls"));
+    }
+
+    #[test]
+    fn candidate_effective_policy_accepts_pinned_provider_beside_hostless_web_rule() {
+        let open_web = || NetworkPolicyRule {
+            name: "open_web".to_string(),
+            endpoints: vec![NetworkEndpoint {
+                port: 443,
+                allowed_ips: vec!["172.0.0.0/6".to_string(), "192.0.0.0/2".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let pinned = || {
+            let mut rule = test_policy_with_credential_binding("pinned", "example.com", "example")
+                .network_policies
+                .remove("pinned")
+                .unwrap();
+            rule.endpoints[0].allowed_ips = vec!["172.66.147.243".to_string()];
+            rule
+        };
+
+        let mut hostless_base = ProtoSandboxPolicy::default();
+        hostless_base
+            .network_policies
+            .insert("open_web".to_string(), open_web());
+        validate_candidate_effective_policy(
+            &hostless_base,
+            &[ProviderPolicyLayer {
+                rule_name: "_provider_example".to_string(),
+                rule: pinned(),
+            }],
+        )
+        .expect("a pinned provider endpoint takes precedence over a hostless rule");
+
+        let mut pinned_base = ProtoSandboxPolicy::default();
+        pinned_base
+            .network_policies
+            .insert("pinned".to_string(), pinned());
+        validate_candidate_effective_policy(
+            &pinned_base,
+            &[ProviderPolicyLayer {
+                rule_name: "_provider_open_web".to_string(),
+                rule: open_web(),
+            }],
+        )
+        .expect("a hostless layer does not compete with a pinned endpoint");
+
+        let mut unpinned = pinned();
+        unpinned.endpoints[0].allowed_ips.clear();
+        validate_candidate_effective_policy(
+            &hostless_base,
+            &[ProviderPolicyLayer {
+                rule_name: "_provider_example".to_string(),
+                rule: unpinned,
+            }],
+        )
+        .expect("an unpinned provider owns its host alongside a hostless web rule");
+
+        let mut outside = pinned();
+        outside.endpoints[0].allowed_ips = vec!["10.0.0.5".to_string()];
+        validate_candidate_effective_policy(
+            &hostless_base,
+            &[ProviderPolicyLayer {
+                rule_name: "_provider_example".to_string(),
+                rule: outside,
+            }],
+        )
+        .expect("a hosted provider owns its allowed_ips alongside a hostless web rule");
+
+        let mut tls_skip = pinned();
+        tls_skip.endpoints[0].tls = openshell_core::proto::NetworkTlsMode::Skip as i32;
+        validate_candidate_effective_policy(
+            &hostless_base,
+            &[ProviderPolicyLayer {
+                rule_name: "_provider_example".to_string(),
+                rule: tls_skip,
+            }],
+        )
+        .expect_err("dropping TLS termination below a hostless rule is looser");
     }
 
     #[tokio::test]
@@ -23180,6 +23251,33 @@ mod tests {
         let result = validate_rule_not_always_blocked(&rule);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("always-blocked"));
+    }
+
+    #[test]
+    fn validate_rule_rejects_whitespace_padded_always_blocked_allowed_ips() {
+        use openshell_core::proto::{NetworkEndpoint, NetworkPolicyRule};
+
+        // The sandbox's `parse_allowed_ips` trims entries, so a padded entry
+        // is honored at runtime and must not slip past gateway validation.
+        let rule = NetworkPolicyRule {
+            name: "bad".to_string(),
+            endpoints: vec![NetworkEndpoint {
+                host: "example.com".to_string(),
+                port: 80,
+                allowed_ips: vec![" 169.254.169.254 ".to_string()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let result = validate_rule_not_always_blocked(&rule);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message().contains("always-blocked"));
+    }
+
+    #[test]
+    fn allowed_ip_is_internal_trims_whitespace() {
+        assert!(allowed_ip_is_internal(" 10.0.0.0/8 "));
+        assert!(!allowed_ip_is_internal(" 8.8.8.8 "));
     }
 
     #[test]

@@ -480,11 +480,10 @@ fn yaml_mcp_method(
     method.to_string()
 }
 
-/// Converts an authored endpoint to its protobuf form.
-///
-/// The caller has validated the endpoint's `tls`, `enforcement`, and `access`
-/// values with [`validate_endpoint_modes`].
-fn endpoint_def_to_proto(e: NetworkEndpointDef) -> NetworkEndpoint {
+/// Convert an authored endpoint to runtime fields without whole-policy validation.
+/// Local OPA loaders use this for ambiguity checking after validating and
+/// normalizing their extended runtime data.
+pub fn network_endpoint_to_proto(e: NetworkEndpointDef) -> Result<NetworkEndpoint> {
     let protocol = e.protocol;
     let allow_rules = e.rules;
     let deny_rules = e.deny_rules;
@@ -497,17 +496,19 @@ fn endpoint_def_to_proto(e: NetworkEndpointDef) -> NetworkEndpoint {
     } else {
         vec![]
     };
-    NetworkEndpoint {
+    Ok(NetworkEndpoint {
         host: e.host,
         path: e.path,
         port: normalized_ports.first().copied().unwrap_or(0),
         ports: normalized_ports,
         protocol: protocol.clone(),
-        tls: network_tls_mode_from_str(&e.tls).expect("endpoint modes validated above") as i32,
+        tls: network_tls_mode_from_str(&e.tls)
+            .ok_or_else(|| miette::miette!("invalid endpoint tls"))? as i32,
         enforcement: network_enforcement_mode_from_str(&e.enforcement)
-            .expect("endpoint modes validated above") as i32,
-        access: network_access_preset_from_str(&e.access).expect("endpoint modes validated above")
+            .ok_or_else(|| miette::miette!("invalid endpoint enforcement"))?
             as i32,
+        access: network_access_preset_from_str(&e.access)
+            .ok_or_else(|| miette::miette!("invalid endpoint access"))? as i32,
         rules: allow_rules
             .into_iter()
             .map(|r| L7Rule {
@@ -556,7 +557,7 @@ fn endpoint_def_to_proto(e: NetworkEndpointDef) -> NetworkEndpoint {
         }),
         json_rpc_max_body_bytes: json_rpc_max_body_bytes(&e.json_rpc, &e.mcp),
         mcp: mcp_options(&protocol, &e.mcp),
-    }
+    })
 }
 
 fn to_proto(raw: PolicyFile) -> Result<SandboxPolicy> {
@@ -597,17 +598,17 @@ fn to_proto(raw: PolicyFile) -> Result<SandboxPolicy> {
                 endpoints: rule
                     .endpoints
                     .into_iter()
-                    .map(endpoint_def_to_proto)
-                    .collect(),
+                    .map(network_endpoint_to_proto)
+                    .collect::<Result<Vec<_>>>()?,
                 binaries: rule
                     .binaries
                     .into_iter()
                     .map(|b| NetworkBinary { path: b.path })
                     .collect(),
             };
-            (key, proto_rule)
+            Ok((key, proto_rule))
         })
-        .collect();
+        .collect::<Result<HashMap<_, _>>>()?;
 
     Ok(SandboxPolicy {
         version: raw.version,
@@ -675,7 +676,7 @@ fn endpoint_setting_def_to_proto(
             allow_all_known_mcp_methods: config.allow_all_known_mcp_methods,
         }
     });
-    let mut endpoint = endpoint_def_to_proto(setting);
+    let mut endpoint = network_endpoint_to_proto(setting)?;
     endpoint.json_rpc_max_body_bytes = json_rpc_limit.max(mcp_limit);
     endpoint.mcp = mcp;
     Ok(endpoint)
