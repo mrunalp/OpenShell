@@ -5,7 +5,7 @@
 #
 # The gateway does not start or supervise an external driver, so this installs
 # the driver binary and a system service for it, waits for its socket, and
-# points the gateway at it through /etc/openshell-test/gateway-overrides.toml
+# points the gateway at it through /etc/openshell-test/gateway-overrides.d
 # (applied by merge-settings.yaml). The driver runs as the gateway's user, which
 # the driver requires of its peer.
 #

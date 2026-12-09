@@ -222,7 +222,7 @@ let
   ) (builtins.attrNames features);
   # <podman base>-userns-{default,auto,keep-id,private} configure the Podman
   # gateway's user-namespace mode, for the Podman driver suite. Every installer
-  # applies the mode through /etc/openshell-test/gateway-overrides.toml. They
+  # applies the mode through /etc/openshell-test/gateway-overrides.d. They
   # also configure an additional destination CA, whose delivery the Podman
   # driver suite in ai-openshell/desktop checks in each mode.
   podmanUsernsEnvironments = pkgs.lib.concatMap (
