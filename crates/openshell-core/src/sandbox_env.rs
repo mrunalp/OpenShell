@@ -427,6 +427,13 @@ pub const PROXY_CA_CERT: &str = "OPENSHELL_PROXY_CA_CERT";
 /// Must be configured together with the certificate path.
 pub const PROXY_CA_KEY: &str = "OPENSHELL_PROXY_CA_KEY";
 
+/// Trusted upstream resolver for policy DNS, as `IP` or `IP:PORT`.
+///
+/// Set by the trusted launcher for hosts without `/etc/resolv.conf`, such as
+/// Windows. When present it takes precedence over `/etc/resolv.conf`, and an
+/// invalid value is an error rather than a silent fallback.
+pub const TRUSTED_DNS_SERVER: &str = "OPENSHELL_TRUSTED_DNS_SERVER";
+
 /// Whether the control-owned SSH Unix socket is shared across trusted UIDs.
 pub const SSH_SOCKET_SHARED: &str = "OPENSHELL_SSH_SOCKET_SHARED";
 
