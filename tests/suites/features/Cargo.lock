@@ -3474,6 +3474,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95067976aca6421a523e491fce939a3e65249bac4b977adee0ee9771568e8aa3"
 
 [[package]]
+name = "provider-refresh"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "host-server-support",
+ "openshell-testkit",
+ "prost-types",
+ "serde_json",
+]
+
+[[package]]
+name = "provider-rotation"
+version = "0.0.0"
+dependencies = [
+ "host-server-support",
+ "openshell-testkit",
+ "rand 0.9.4",
+ "serde_json",
+]
+
+[[package]]
 name = "provider-token-exchange"
 version = "0.0.0"
 dependencies = [
