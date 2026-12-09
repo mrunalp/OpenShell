@@ -100,6 +100,7 @@ impl From<&RefreshState> for minter::MintRequest {
             max_lifetime: state.max_lifetime,
             additional_output_keys: state.additional_output_keys.clone(),
             secret_endpoint_allowlists: Vec::new(),
+            oidc_trust: None,
         }
     }
 }
@@ -222,18 +223,26 @@ pub trait CredentialRefresh: Send + Sync {
 
 #[derive(Clone, Debug)]
 pub struct RefreshRuntime {
+    oidc_trust: Option<minter::OidcTokenEndpointTrust>,
     store: Arc<dyn RefreshStateStore>,
     credentials: Option<Arc<dyn CredentialIssuer>>,
     gateway: Arc<dyn GatewayRefreshCommit>,
 }
 
 impl RefreshRuntime {
+    #[must_use]
+    pub fn with_oidc_trust(mut self, trust: Option<minter::OidcTokenEndpointTrust>) -> Self {
+        self.oidc_trust = trust;
+        self
+    }
+
     pub fn new(
         store: Arc<dyn RefreshStateStore>,
         credentials: Option<Arc<dyn CredentialIssuer>>,
         gateway: Arc<dyn GatewayRefreshCommit>,
     ) -> Self {
         Self {
+            oidc_trust: None,
             store,
             credentials,
             gateway,

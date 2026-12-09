@@ -25,6 +25,13 @@ const DEFAULT_REFRESH_BEFORE_SECONDS: i64 = 300;
 const DEFAULT_MAX_LIFETIME_SECONDS: i64 = 3600;
 const MAX_ERROR_RESPONSE_BYTES: usize = 8 * 1024;
 
+/// Extra trust roots associated with the HTTPS token endpoint in authenticated OIDC discovery.
+#[derive(Clone, Debug)]
+pub struct OidcTokenEndpointTrust {
+    pub endpoint: reqwest::Url,
+    pub roots: std::sync::Arc<[reqwest::Certificate]>,
+}
+
 /// Owned, resolved input for one upstream exchange. Intentionally has no Debug
 /// or serialization implementation because material contains plaintext secrets.
 #[derive(Clone, Default)]
@@ -38,6 +45,7 @@ pub struct MintRequest {
     /// Endpoint allowlists of every workspace secret this request carries. The
     /// effective token endpoint must appear in each, and redirects are refused.
     pub secret_endpoint_allowlists: Vec<Vec<String>>,
+    pub oidc_trust: Option<OidcTokenEndpointTrust>,
 }
 
 /// Transient mint output. Intentionally has no Debug or serialization implementation.
@@ -394,6 +402,7 @@ async fn mint_oauth2_refresh_token(
         max_lifetime_seconds(state),
         OAuthGrantKind::UserRefreshToken,
         &state.secret_endpoint_allowlists,
+        state.oidc_trust.as_ref(),
     )
     .await
 }
@@ -411,6 +420,7 @@ async fn mint_oauth2_client_credentials(
         max_lifetime_seconds(state),
         OAuthGrantKind::NonInteractive,
         &state.secret_endpoint_allowlists,
+        None,
     )
     .await
 }
@@ -465,6 +475,7 @@ async fn mint_google_service_account_jwt(
         lifetime_secs,
         OAuthGrantKind::NonInteractive,
         &state.secret_endpoint_allowlists,
+        None,
     )
     .await
 }
@@ -603,6 +614,7 @@ async fn request_token(
     max_lifetime_seconds: i64,
     grant_kind: OAuthGrantKind,
     endpoint_allowlists: &[Vec<String>],
+    oidc_trust: Option<&OidcTokenEndpointTrust>,
 ) -> Result<MintedCredential, RefreshFailure> {
     let parsed = crate::endpoint::parse_auth_url(token_url)
         .map_err(|reason| Status::invalid_argument(format!("token_url {reason}")))?;
@@ -626,7 +638,13 @@ async fn request_token(
     }
     openshell_crypto::tls::ensure_default_provider();
     let mut client = reqwest::Client::builder().timeout(Duration::from_secs(30));
-    if secret_bound {
+    let matched = oidc_trust.filter(|trust| parsed.scheme() == "https" && trust.endpoint == parsed);
+    if let Some(trust) = matched {
+        for root in trust.roots.iter() {
+            client = client.add_root_certificate(root.clone());
+        }
+    }
+    if secret_bound || matched.is_some() {
         client = client.redirect(reqwest::redirect::Policy::none());
     }
     let client = client
@@ -1452,6 +1470,7 @@ mod tests {
             60,
             OAuthGrantKind::UserRefreshToken,
             &[],
+            None,
         )
         .await
         .unwrap();
@@ -1496,6 +1515,7 @@ mod tests {
             .await;
 
         let state = MintRequest {
+            oidc_trust: None,
             secret_endpoint_allowlists: Vec::new(),
             additional_output_keys: HashMap::from([
                 ("secret_access_key".to_string(), "CUSTOM_SECRET".to_string()),
@@ -1546,6 +1566,7 @@ mod tests {
     #[tokio::test]
     async fn aws_sts_mint_rejects_partial_source_credentials() {
         let state = MintRequest {
+            oidc_trust: None,
             secret_endpoint_allowlists: Vec::new(),
             additional_output_keys: HashMap::from([
                 (
@@ -1601,6 +1622,7 @@ mod tests {
             .await;
 
         let state = MintRequest {
+            oidc_trust: None,
             secret_endpoint_allowlists: Vec::new(),
             additional_output_keys: HashMap::from([
                 (
@@ -1637,6 +1659,7 @@ mod tests {
     #[tokio::test]
     async fn aws_sts_mint_rejects_session_token_without_source_pair() {
         let state = MintRequest {
+            oidc_trust: None,
             secret_endpoint_allowlists: Vec::new(),
             additional_output_keys: HashMap::from([
                 (
@@ -1904,6 +1927,7 @@ mod tests {
                     60,
                     grant_kind,
                     &[],
+                    None,
                 )
                 .await
                 .err()
@@ -2163,6 +2187,7 @@ pM2zFU8SeVkvHKlEuoHaP0s=
             60,
             OAuthGrantKind::NonInteractive,
             &[],
+            None,
         )
         .await
         .err()

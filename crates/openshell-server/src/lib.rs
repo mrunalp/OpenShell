@@ -695,7 +695,12 @@ impl ServerState {
             .map_or_else(String::new, |oidc| oidc.admin_role.clone());
         let config_delivery =
             config_delivery::ConfigDelivery::for_db_connections(store.max_connections());
-        let refresh = provider_refresh::runtime(&store, Some(&credentials), Some(&compute));
+        let refresh = provider_refresh::runtime(&store, Some(&credentials), Some(&compute))
+            .with_oidc_trust(
+                oidc_cache
+                    .as_ref()
+                    .and_then(|cache| cache.token_endpoint_trust.clone()),
+            );
         Ok(Self {
             config,
             store,

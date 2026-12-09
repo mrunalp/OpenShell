@@ -760,7 +760,7 @@ server:
     scopesClaim: ""
     # -- Name of a ConfigMap containing a CA certificate bundle (key: ca.crt)
     # for verifying the OIDC issuer's TLS certificate. These certificates
-    # augment platform trust roots for OIDC requests only. Required when the
+    # augment platform trust roots for OIDC and OAuth user refresh at the discovered token endpoint. Required when the
     # issuer uses a non-public CA (e.g. OpenShift ingress, private PKI).
     caConfigMapName: ""
 

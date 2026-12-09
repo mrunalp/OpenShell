@@ -749,7 +749,10 @@ async fn refresh_provider_credential_locked(
         .await?
         .ok_or_else(|| Status::aborted("provider refresh changed before minting"))?;
     let mint_result = match resolve_refresh_material(store, Some(credentials), &state).await {
-        Ok(transient_state) => mint_credential(&transient_state).await,
+        Ok(mut request) => {
+            request.oidc_trust.clone_from(&runtime.oidc_trust);
+            mint_credential(&request).await
+        }
         Err(err) => Err(err),
     };
     match mint_result {

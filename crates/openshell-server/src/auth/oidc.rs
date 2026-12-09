@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode_header};
 use openshell_core::OidcConfig;
 use openshell_core::driver_utils::{BoundedReadError, read_regular_file_bounded};
+use openshell_credential_issuer::refresh::minter::OidcTokenEndpointTrust;
 use openshell_crypto::jwt::decode;
 use reqwest::Client;
 use serde::Deserialize;
@@ -72,6 +73,7 @@ const OIDC_CA_BUNDLE_MAX_BYTES: u64 = 1024 * 1024;
 /// preventing a "thundering herd" when the TTL expires or a new `kid`
 /// is encountered under concurrent load.
 pub struct JwksCache {
+    pub(crate) token_endpoint_trust: Option<OidcTokenEndpointTrust>,
     keys: Arc<RwLock<HashMap<String, (DecodingKey, Algorithm)>>>,
     jwks_uri: String,
     ttl: Duration,
@@ -102,6 +104,7 @@ impl std::fmt::Debug for JwksCache {
 /// OIDC discovery document (subset of fields we need).
 #[derive(Deserialize)]
 struct OidcDiscovery {
+    token_endpoint: Option<String>,
     issuer: String,
     jwks_uri: String,
 }
@@ -590,32 +593,29 @@ impl JwksCache {
             .tls_built_in_root_certs(true)
             .timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none());
+        let mut roots = Vec::new();
         if let Some(ca_bundle) = config.ca_bundle.as_deref() {
             let pem = read_oidc_ca_bundle(ca_bundle).await?;
-            let certificates = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
+            roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|error| {
                 format!(
                     "failed to parse OIDC CA bundle '{}': {error}",
                     ca_bundle.display()
                 )
             })?;
-            if certificates.is_empty() {
+            if roots.is_empty() {
                 return Err(format!(
                     "OIDC CA bundle '{}' contains no certificates",
                     ca_bundle.display()
                 ));
             }
-            for certificate in certificates {
-                http_builder = http_builder.add_root_certificate(certificate);
+            for certificate in &roots {
+                http_builder = http_builder.add_root_certificate(certificate.clone());
             }
         }
         let http = http_builder
             .build()
             .map_err(|e| format!("failed to create HTTP client: {e}"))?;
 
-        Self::new_with_client(config, http).await
-    }
-
-    async fn new_with_client(config: &OidcConfig, http: Client) -> Result<Self, String> {
         if config.jwks_ttl_secs == 0 {
             return Err(
                 "jwks_ttl_secs must be greater than zero (0 would refresh on every request and \
@@ -670,7 +670,20 @@ impl JwksCache {
 
         info!(jwks_uri = %jwks_uri, "OIDC JWKS URI discovered");
 
+        // Only authenticated HTTPS discovery can designate a refresh endpoint.
+        let token_endpoint_trust = discovery
+            .token_endpoint
+            .as_deref()
+            .filter(|_| issuer_url.scheme() == "https" && !roots.is_empty())
+            .and_then(|raw| validate_oidc_url(raw, "OIDC token endpoint", false).ok())
+            .filter(|endpoint| endpoint.fragment().is_none())
+            .map(|endpoint| OidcTokenEndpointTrust {
+                endpoint,
+                roots: roots.into(),
+            });
+
         let cache = Self {
+            token_endpoint_trust,
             keys: Arc::new(RwLock::new(HashMap::new())),
             jwks_uri: jwks_uri.to_string(),
             ttl: Duration::from_secs(config.jwks_ttl_secs),
@@ -1212,6 +1225,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn oidc_loads_discovery_and_jwks_from_tls_idp_with_rotated_local_ca() {
+        use openshell_credential_issuer::refresh::minter::{MintRequest, mint_credential};
         use rcgen::{BasicConstraints, CertificateParams, IsCa};
         use rustls::pki_types::PrivateKeyDer;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1245,6 +1259,7 @@ pub mod tests {
         let discovery = serde_json::json!({
             "issuer": issuer,
             "jwks_uri": format!("{issuer}/jwks"),
+            "token_endpoint": format!("{issuer}/token"),
         })
         .to_string();
         let jwks = serde_json::json!({
@@ -1259,7 +1274,7 @@ pub mod tests {
 
         let server = tokio::spawn(async move {
             let mut responses_served = 0;
-            while responses_served < 2 {
+            while responses_served < 3 {
                 let (stream, _) = listener.accept().await.unwrap();
                 let Ok(mut stream) = acceptor.accept(stream).await else {
                     // A client with the retired CA aborts the TLS handshake.
@@ -1283,6 +1298,8 @@ pub mod tests {
                     &discovery
                 } else if request.starts_with("GET /issuer/jwks ") {
                     &jwks
+                } else if request.starts_with("POST /issuer/token ") {
+                    r#"{"access_token":"renewed","expires_in":3600}"#
                 } else {
                     panic!("unexpected TLS IdP request: {request}");
                 };
@@ -1325,6 +1342,27 @@ pub mod tests {
             .validate_token(&token)
             .await
             .expect("the key loaded over TLS should validate tokens");
+        let mut request = MintRequest {
+            strategy: openshell_core::proto::ProviderCredentialRefreshStrategy::Oauth2RefreshToken
+                as i32,
+            material: HashMap::from([
+                ("client_id".into(), "test-client".into()),
+                ("refresh_token".into(), "test-grant".into()),
+            ]),
+            oidc_trust: cache.token_endpoint_trust.clone(),
+            token_url: format!("https://localhost:{port}/other-realm/token"),
+            ..Default::default()
+        };
+        let failure = mint_credential(&request)
+            .await
+            .err()
+            .expect("another realm must not inherit the CA");
+        assert_eq!(failure.failure_code, "oauth_token_endpoint_unavailable");
+        request.token_url = format!("{issuer}/token");
+        assert_eq!(
+            mint_credential(&request).await.unwrap().access_token,
+            "renewed"
+        );
         server.await.unwrap();
     }
 

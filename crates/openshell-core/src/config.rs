@@ -712,7 +712,7 @@ pub struct OidcConfig {
 
     /// Optional PEM CA bundle for an issuer signed by a private CA. It must be
     /// a regular file no larger than 1 MiB. These certificates augment the
-    /// platform trust roots for OIDC discovery and JWKS requests only.
+    /// platform trust roots for discovery, JWKS, and OAuth user refresh at the discovered token endpoint.
     #[serde(default)]
     pub ca_bundle: Option<PathBuf>,
 
