@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The E2E suites CI runs, and where. `openshell-test-runner matrix` turns this
+# file into the jobs of .github/workflows/e2e-suites.yml, one per row, and
+# `openshell-test-runner run --matrix` runs a suite the way CI does:
+#
+#   nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+#     --suite features/cdi --environment ubuntu-docker-rootful-cdi --installer deb
+#
+# - installers: every installer a row uses, `{}` when it has no settings.
+#   `external_driver: true` runs the compute driver as an external service,
+#   and `upgrade_package: deb` upgrades from the latest released deb. Rows
+#   with either need inputs not every caller builds, so they run only when
+#   the caller asks for them.
+# - suites: what a row runs, as `run` flags: `family` (a Cargo workspace under
+#   tests/suites/), and optionally `package`, `disruption`, `test_threads` and
+#   `test_timeout`. The name is the suite's part of the check name.
+# - rows: a suite, a tmachine environment and a tmachine installer
+#   (tests/tmachine/config.nix). Keep them grouped by compute driver and
+#   sorted by environment, installer and suite.
+#
+# To add a suite, add its entry and its rows. `run --matrix` reads only the
+# suite, so it can run one in any environment. The workflow, not this file,
+# picks the machine CI runs on.
+
+installers:
+  deb:                        {}
+  deb-external-docker-driver: { external_driver: true }
+  deb-upgrade-source:         { upgrade_package: deb }
+  rpm:                        {}
+  rpm-upgrade-source:         { upgrade_package: rpm }
+  k3s:                        {}
+  k3s-ha:                     {}
+
+suites:
+  conformance:                        { family: conformance, test_threads: 4 }
+  continuity/gateway-restart:         { family: continuity, disruption: gateway-restart }
+  continuity/upgrade:                 { family: continuity, disruption: upgrade }
+  drivers/docker:                     { family: drivers/docker }
+  drivers/podman:                     { family: drivers/podman }
+  features/additional-ca:             { family: features, package: additional-ca }
+  features/cdi:                       { family: features, package: cdi }
+  features/connect-ssh-supervision:   { family: features, package: connect-ssh-supervision }
+  features/corporate-proxy:           { family: features, package: corporate-proxy }
+  features/driver-config:             { family: features, package: driver-config }
+  features/gateway-mtls:              { family: features, package: gateway-mtls }
+  features/host-gateway:              { family: features, package: host-gateway }
+  features/keycloak-provider-refresh: { family: features, package: keycloak-provider-refresh }
+  features/middleware-http-hooks:     { family: features, package: middleware-http-hooks }
+  features/oci-image:                 { family: features, package: oci-image }
+  features/ocsf:                      { family: features, package: ocsf }
+  features/oidc-auth:                 { family: features, package: oidc-auth }
+  features/otlp-relay:                { family: features, package: otlp-relay }
+  features/otlp-relay-inactive:       { family: features, package: otlp-relay-inactive }
+  features/policy-dns-ipv6:           { family: features, package: policy-dns-ipv6 }
+  features/provider-token-exchange:   { family: features, package: provider-token-exchange }
+  features/resource-limits:           { family: features, package: resource-limits }
+  features/routable-host-ip:          { family: features, package: routable-host-ip }
+  features/service-exposure:          { family: features, package: service-exposure }
+  features/transparent-tcp:           { family: features, package: transparent-tcp }
+
+rows:
+  # Docker.
+  - { suite: conformance,                        environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: continuity/gateway-restart,         environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: drivers/docker,                     environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/connect-ssh-supervision,   environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/gateway-mtls,              environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/host-gateway,              environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/oci-image,                 environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/ocsf,                      environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/otlp-relay-inactive,       environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/resource-limits,           environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/routable-host-ip,          environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/service-exposure,          environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: features/transparent-tcp,           environment: ubuntu-docker-rootful,                       installer: deb }
+  - { suite: conformance,                        environment: ubuntu-docker-rootful,                       installer: deb-external-docker-driver }
+  - { suite: continuity/upgrade,                 environment: ubuntu-docker-rootful,                       installer: deb-upgrade-source }
+  - { suite: features/additional-ca,             environment: ubuntu-docker-rootful-additional-ca,         installer: deb }
+  - { suite: features/cdi,                       environment: ubuntu-docker-rootful-cdi,                   installer: deb }
+  - { suite: conformance,                        environment: ubuntu-docker-rootful-config-push,           installer: deb }
+  - { suite: features/corporate-proxy,           environment: ubuntu-docker-rootful-corporate-proxy,       installer: deb }
+  - { suite: features/driver-config,             environment: ubuntu-docker-rootful-driver-config,         installer: deb }
+  - { suite: features/keycloak-provider-refresh, environment: ubuntu-docker-rootful-keycloak,              installer: deb }
+  - { suite: features/middleware-http-hooks,     environment: ubuntu-docker-rootful-middleware-http-hooks, installer: deb }
+  - { suite: features/oidc-auth,                 environment: ubuntu-docker-rootful-oidc,                  installer: deb }
+  # Podman.
+  - { suite: conformance,                        environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: continuity/gateway-restart,         environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/host-gateway,              environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/oci-image,                 environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/ocsf,                      environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/resource-limits,           environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/routable-host-ip,          environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/service-exposure,          environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: features/transparent-tcp,           environment: fedora-podman-rootful,                       installer: rpm }
+  - { suite: continuity/upgrade,                 environment: fedora-podman-rootful,                       installer: rpm-upgrade-source }
+  - { suite: features/additional-ca,             environment: fedora-podman-rootful-additional-ca,         installer: rpm }
+  - { suite: features/cdi,                       environment: fedora-podman-rootful-cdi,                   installer: rpm }
+  - { suite: features/corporate-proxy,           environment: fedora-podman-rootful-corporate-proxy,       installer: rpm }
+  - { suite: features/driver-config,             environment: fedora-podman-rootful-driver-config,         installer: rpm }
+  - { suite: features/keycloak-provider-refresh, environment: fedora-podman-rootful-keycloak,              installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootful-userns-auto,           installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootful-userns-default,        installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootful-userns-keep-id,        installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootful-userns-private,        installer: rpm }
+  - { suite: conformance,                        environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/host-gateway,              environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/oci-image,                 environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/ocsf,                      environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/resource-limits,           environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/service-exposure,          environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: features/transparent-tcp,           environment: fedora-podman-rootless,                      installer: rpm }
+  - { suite: continuity/upgrade,                 environment: fedora-podman-rootless,                      installer: rpm-upgrade-source }
+  - { suite: features/additional-ca,             environment: fedora-podman-rootless-additional-ca,        installer: rpm }
+  - { suite: features/cdi,                       environment: fedora-podman-rootless-cdi,                  installer: rpm }
+  - { suite: features/corporate-proxy,           environment: fedora-podman-rootless-corporate-proxy,      installer: rpm }
+  - { suite: features/driver-config,             environment: fedora-podman-rootless-driver-config,        installer: rpm }
+  - { suite: features/keycloak-provider-refresh, environment: fedora-podman-rootless-keycloak,             installer: rpm }
+  - { suite: features/otlp-relay,                environment: fedora-podman-rootless-otlp,                 installer: rpm }
+  - { suite: features/provider-token-exchange,   environment: fedora-podman-rootless-spiffe,               installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootless-userns-auto,          installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootless-userns-default,       installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootless-userns-keep-id,       installer: rpm }
+  - { suite: drivers/podman,                     environment: fedora-podman-rootless-userns-private,       installer: rpm }
+  # Kubernetes (k3s).
+  - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
+  - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }

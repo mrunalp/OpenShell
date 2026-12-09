@@ -56,9 +56,8 @@ while IFS= read -r test_name; do
 done < "${work}/entries"
 
 # Accept tmachine rows of every family and the host lanes.
-known="$(yq '.jobs.select.steps[] | select(.id == "rows") | .run' "${root}/.github/workflows/e2e-suites.yml" \
-    | sed -n "/rows='\[/,/^ *\]'/p" | sed "1s/.*rows='//; \$s/'.*//" \
-    | yq -o=json -I=0 'map(.environment + "/" + .installer) + ["docker", "podman", "kubernetes", "vm"]')"
+known="$(yq -o=json -I=0 '[.rows[] | .environment + "/" + .installer]
+    + ["docker", "podman", "kubernetes", "vm"]' "${suites}/ci-matrix.yaml")"
 # shellcheck disable=SC2016 # $name is a yq variable.
 unknown="$(known="${known}" yq -r '[.[].environments[]] | unique | .[]
     | select(. as $name | env(known) | any_c(. == $name) | not)' "${unsupported_file}")"

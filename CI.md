@@ -242,9 +242,9 @@ When multiple labels are present, `Branch E2E Checks` builds each generic multi-
 The `OpenShell / E2E` required status is evaluated from the `Core E2E result` job inside that workflow. `test:e2e-kubernetes` is optional while Kubernetes HA and credential-driver behavior are under active iteration: failures are visible in the workflow run but do not publish a required CI gate status. `test:e2e:continuity` is optional too.
 
 The continuity suites (`tests/suites/continuity`) check that state created before
-a disruption survives it. Each row of `e2e-suites.yml` names one disruption:
-`gateway-restart` restarts the gateway, and `upgrade` installs the candidate package
-over the latest published release: the Debian package on Ubuntu and Docker, and the
+a disruption survives it. Each continuity suite in `tests/suites/ci-matrix.yaml`
+names one disruption: `gateway-restart` restarts the gateway, and `upgrade`
+installs the candidate package over the latest published release: the Debian package on Ubuntu and Docker, and the
 RPM packages on Fedora and Podman. Each upgrade row downloads that release's
 packages and runtime images itself, with the `prepare-upgrade-source` action and a tag
 that `select` resolves once, so a failed download affects only that row. Callers run
@@ -277,10 +277,10 @@ JUnit report, nextest log and, after a failure, the guest's diagnostics as an
 ### Run a subset of the conformance tests
 
 The conformance lanes run the `conformance` crate in `tests/suites/conformance`
-through `.github/workflows/e2e-suites.yml`, which keeps the list of
-environments. To run one suite in one environment from a checkout, build the
-candidate inputs (see [TESTING.md](TESTING.md)) and narrow the tests with a
-nextest filterset:
+through `.github/workflows/e2e-suites.yml`, in the environments that
+`tests/suites/ci-matrix.yaml` lists. To run one suite in one environment from
+a checkout, build the candidate inputs (see [TESTING.md](TESTING.md)) and
+narrow the tests with a nextest filterset:
 
 ```shell
 nix run .#openshell-test-runner -- run \

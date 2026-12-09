@@ -322,9 +322,9 @@ everywhere:
 1. File an issue for the bug.
 2. Add the test, issue URL and affected environments to the shared
    [`unsupported.yaml`](../suites/unsupported.yaml). Each environment is an
-   [E2E matrix row](../../.github/workflows/e2e-suites.yml)
-   (`<environment>/<installer>`, such as `ubuntu-k3s/k3s-ha`) or a host lane
-   (`docker`, `podman`, `kubernetes` or `vm`).
+   `<environment>/<installer>` pair from the
+   [E2E matrix](../suites/ci-matrix.yaml), such as `ubuntu-k3s/k3s-ha`, or a
+   host lane (`docker`, `podman`, `kubernetes` or `vm`).
 3. Delete the entry in the PR that fixes the bug.
 
 CI validates the entries and passes those for each row as

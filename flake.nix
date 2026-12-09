@@ -205,6 +205,9 @@
           tmachine-config = testMachines.config;
           tmachine-unwrapped = testMachines.unwrapped;
           openshell-test-runner = testMachines.testRunner;
+          # The runner without the VM tools `run` and `build` need, for
+          # `matrix`, which only reads the matrix file.
+          openshell-test-matrix = testMachines.testRunnerUnwrapped;
         };
 
         devShells = {

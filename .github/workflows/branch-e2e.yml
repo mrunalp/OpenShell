@@ -442,7 +442,7 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # Run the testkit feature suites (tests/suites/features) on tmachine. The
-  # environments and suites are listed in e2e-suites.yml.
+  # environments and suites are listed in tests/suites/ci-matrix.yaml.
   feature-specific-integration:
     needs: [prepare-integration, build-e2e-bundles]
     permissions:
@@ -459,7 +459,7 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # Run the testkit driver suites (tests/suites/drivers) on tmachine. The
-  # environments and suites are listed in e2e-suites.yml.
+  # environments and suites are listed in tests/suites/ci-matrix.yaml.
   driver-specific-integration:
     needs: [prepare-integration, build-e2e-bundles]
     permissions:
