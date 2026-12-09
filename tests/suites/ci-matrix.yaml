@@ -30,13 +30,21 @@ installers:
   rpm:                        {}
   rpm-upgrade-source:         { upgrade_package: rpm }
   k3s:                        {}
+  k3s-credentials-secrets:    {}
+  k3s-credentials-vault:      {}
   k3s-ha:                     {}
+  k3s-workspace-managed:      {}
+  k3s-workspace-operator:     {}
 
 suites:
   conformance:                        { family: conformance, test_threads: 4 }
   continuity/gateway-restart:         { family: continuity, disruption: gateway-restart }
   continuity/upgrade:                 { family: continuity, disruption: upgrade }
   drivers/docker:                     { family: drivers/docker }
+  drivers/kubernetes/credential-drivers: { family: drivers/kubernetes, package: credential-drivers }
+  drivers/kubernetes/runtime:         { family: drivers/kubernetes, package: runtime }
+  drivers/kubernetes/workspace-managed: { family: drivers/kubernetes, package: workspace-managed }
+  drivers/kubernetes/workspace-operator: { family: drivers/kubernetes, package: workspace-operator }
   drivers/podman:                     { family: drivers/podman }
   features/additional-ca:             { family: features, package: additional-ca }
   features/cdi:                       { family: features, package: cdi }
@@ -132,10 +140,16 @@ rows:
   - { suite: drivers/podman,                     environment: fedora-podman-rootless-userns-private,       installer: rpm }
   # Kubernetes (k3s).
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s }
+  - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-secrets }
+  - { suite: drivers/kubernetes/credential-drivers, environment: ubuntu-k3s,                               installer: k3s-credentials-vault }
   - { suite: conformance,                        environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: drivers/kubernetes/runtime,         environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/host-gateway,              environment: ubuntu-k3s,                                  installer: k3s-ha }
   - { suite: features/routable-host-ip,          environment: ubuntu-k3s,                                  installer: k3s-ha }
+  - { suite: drivers/kubernetes/workspace-managed, environment: ubuntu-k3s,                                installer: k3s-workspace-managed }
+  - { suite: drivers/kubernetes/workspace-operator, environment: ubuntu-k3s,                               installer: k3s-workspace-operator }
   - { suite: conformance,                        environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }
   - { suite: features/policy-dns-ipv6,           environment: ubuntu-k3s-ipv6,                             installer: k3s-ha }

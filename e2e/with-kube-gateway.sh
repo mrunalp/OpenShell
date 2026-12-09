@@ -66,13 +66,6 @@
 #   (OPENSHELL_E2E_SPIRE_NAMESPACE, default openshell-e2e-spire); it removes
 #   both, and the registration entries tests label with that namespace, on exit.
 #
-# Credential-driver fixture:
-#   Set OPENSHELL_E2E_CREDENTIAL_DRIVERS=1 to enable one credential storage
-#   backend. Set OPENSHELL_E2E_CREDENTIAL_DRIVER to `kubernetes-secrets` or
-#   `vault`; the Rust `credential_drivers` e2e test validates the active
-#   backend. Vault mode installs a dev OpenBao fixture because it exposes the
-#   Vault-compatible API used by the driver.
-#
 # Trace collector fixture:
 #   Set OPENSHELL_E2E_KUBE_JAEGER=1 to deploy a Jaeger collector, point the
 #   gateway's OTLP export at it, and export OPENSHELL_E2E_JAEGER_QUERY_URL for
@@ -114,7 +107,7 @@ PORTFORWARD_HEALTH_LOG="${WORKDIR}/portforward-health.log"
 HELM_INSTALLED=0
 EXTERNAL_PG_FIXTURE_DEPLOYED=0
 EXTERNAL_PG_FIXTURE_SECRET=""
-EXTERNAL_PG_FIXTURE_MANIFEST="${ROOT}/e2e/kubernetes/postgres-fixture.yaml"
+EXTERNAL_PG_FIXTURE_MANIFEST="${ROOT}/tests/support/kube/fixtures/postgres.yaml"
 EXTERNAL_PG_FIXTURE_SERVICE="openshell-e2e-postgres"
 EXTERNAL_PG_FIXTURE_USER="openshell"
 EXTERNAL_PG_FIXTURE_DATABASE="openshell"
@@ -124,14 +117,6 @@ ENVOY_CHART_VERSION="${OPENSHELL_E2E_ENVOY_VERSION:-v1.7.2}"
 ENVOY_GATEWAY_MANIFEST="${ROOT}/deploy/kube/manifests/envoy-gateway-openshell.yaml"
 ENVOY_HELM_INSTALLED=0
 ENVOY_GATEWAY_CONFIG_APPLIED=0
-VAULT_FIXTURE_DEPLOYED=0
-VAULT_NAMESPACE="${OPENSHELL_E2E_VAULT_NAMESPACE:-openbao}"
-VAULT_RELEASE_NAME="${OPENSHELL_E2E_VAULT_RELEASE_NAME:-openbao}"
-VAULT_CHART_VERSION="${OPENSHELL_E2E_OPENBAO_CHART_VERSION:-0.28.3}"
-VAULT_DEV_ROOT_TOKEN="${OPENSHELL_E2E_VAULT_DEV_ROOT_TOKEN:-root}"
-VAULT_CA_CONFIG_MAP="openbao-ca"
-VAULT_DNS_ALIAS="${VAULT_RELEASE_NAME}-0"
-VAULT_CA_FILE="${WORKDIR}/openbao-ca.crt"
 SPIRE_FIXTURE_DEPLOYED=0
 SPIRE_NAMESPACE="${OPENSHELL_E2E_SPIRE_NAMESPACE:-openshell-e2e-spire}"
 SPIRE_CRDS=(clusterspiffeids.spire.spiffe.io clusterstaticentries.spire.spiffe.io clusterfederatedtrustdomains.spire.spiffe.io)
@@ -464,98 +449,6 @@ cleanup_postgres_fixture() {
   EXTERNAL_PG_FIXTURE_SECRET=""
 }
 
-deploy_vault_fixture() {
-  echo "Deploying OpenBao fixture for Vault credential-driver validation..."
-
-  local openshift_flag="false"
-  if [ "${OPENSHIFT_DETECTED}" = "1" ]; then
-    echo "Enabling OpenBao chart OpenShift mode for restricted-v2 compatibility."
-    openshift_flag="true"
-  fi
-
-  helmctl repo add openbao https://openbao.github.io/openbao-helm \
-    >/dev/null 2>&1 || true
-  helmctl repo update openbao >/dev/null
-  helmctl upgrade --install "${VAULT_RELEASE_NAME}" openbao/openbao \
-    --namespace "${VAULT_NAMESPACE}" --create-namespace \
-    --version "${VAULT_CHART_VERSION}" \
-    --values "${ROOT}/e2e/kubernetes/openbao-tls-values.yaml" \
-    --set "server.dev.enabled=true" \
-    --set "server.dev.devRootToken=${VAULT_DEV_ROOT_TOKEN}" \
-    --set "injector.enabled=false" \
-    --set "global.openshift=${openshift_flag}" \
-    --wait --timeout 5m
-  VAULT_FIXTURE_DEPLOYED=1
-
-  kctl -n "${VAULT_NAMESPACE}" wait \
-    --for=condition=Ready pod \
-    -l "app.kubernetes.io/name=openbao,component=server" \
-    --timeout=300s
-
-  kctl -n "${VAULT_NAMESPACE}" exec "${VAULT_RELEASE_NAME}-0" -- \
-    cat /openbao/tls/vault-ca.pem >"${VAULT_CA_FILE}"
-  kctl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kctl apply -f -
-  kctl -n "${NAMESPACE}" create configmap "${VAULT_CA_CONFIG_MAP}" \
-    --from-file="ca.crt=${VAULT_CA_FILE}" --dry-run=client -o yaml | kctl apply -f -
-  kctl -n "${NAMESPACE}" create service externalname "${VAULT_DNS_ALIAS}" \
-    --external-name="${VAULT_RELEASE_NAME}-0.${VAULT_RELEASE_NAME}-internal.${VAULT_NAMESPACE}.svc.cluster.local" \
-    --dry-run=client -o yaml | kctl apply -f -
-
-  provision_vault_auth
-
-  export OPENSHELL_E2E_VAULT_NAMESPACE="${VAULT_NAMESPACE}"
-  export OPENSHELL_E2E_VAULT_POD="${VAULT_RELEASE_NAME}-0"
-  export OPENSHELL_E2E_VAULT_TOKEN="${VAULT_DEV_ROOT_TOKEN}"
-}
-
-# Run a `bao` command in the fixture pod. Tolerates the "path is already in use"
-# error from re-enabling a mount on rerun, but surfaces any other failure.
-openbao_exec() {
-  local out
-  if out="$(kctl -n "${VAULT_NAMESPACE}" exec "${VAULT_RELEASE_NAME}-0" -- \
-    env "BAO_TOKEN=${VAULT_DEV_ROOT_TOKEN}" bao "$@" 2>&1)"; then
-    [ -n "${out}" ] && printf '%s\n' "${out}"
-    return 0
-  fi
-  case "${out}" in
-    *"path is already in use"*) return 0 ;;
-    *) printf '%s\n' "${out}" >&2; return 1 ;;
-  esac
-}
-
-# Provision the KV store, Kubernetes auth method, storage policy, and login role
-# the gateway's Vault credential driver uses, so every provider-creating test in
-# the suite can authenticate. The role binds ServiceAccount `openshell` in the
-# gateway namespace, matching ci/values-credential-driver-vault.yaml.
-provision_vault_auth() {
-  echo "Provisioning OpenBao Kubernetes auth for the gateway service account..."
-
-  openbao_exec secrets enable -path=secret kv-v2 >/dev/null
-  openbao_exec auth enable kubernetes >/dev/null
-
-  openbao_exec write auth/kubernetes/config \
-    kubernetes_host=https://kubernetes.default.svc \
-    kubernetes_ca_cert=@/var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
-    >/dev/null
-
-  printf '%s\n' \
-    'path "secret/data/openshell/provider-credentials/*" {' \
-    '  capabilities = ["create", "read", "update", "delete"]' \
-    '}' \
-    'path "secret/metadata/openshell/provider-credentials/*" {' \
-    '  capabilities = ["read", "delete", "list"]' \
-    '}' \
-    | kctl -n "${VAULT_NAMESPACE}" exec -i "${VAULT_RELEASE_NAME}-0" -- \
-        env "BAO_TOKEN=${VAULT_DEV_ROOT_TOKEN}" \
-        bao policy write openshell-provider-storage - >/dev/null
-
-  openbao_exec write auth/kubernetes/role/openshell-gateway \
-    bound_service_account_names=openshell \
-    "bound_service_account_namespaces=${NAMESPACE}" \
-    policies=openshell-provider-storage \
-    ttl=1h >/dev/null
-}
-
 deploy_spire_fixture() {
   # The fixture owns only what it creates: refuse a cluster that already has
   # the namespace or SPIRE CRDs, so cleanup can never remove another install.
@@ -716,27 +609,6 @@ cleanup_spire_fixture() {
   SPIRE_FIXTURE_DEPLOYED=0
 }
 
-cleanup_vault_fixture() {
-  [ -n "${KUBE_CONTEXT}" ] || return 0
-  [ -n "${VAULT_NAMESPACE}" ] || return 0
-
-  kctl -n "${NAMESPACE}" delete service "${VAULT_DNS_ALIAS}" \
-    --ignore-not-found >/dev/null 2>&1 || true
-  kctl -n "${NAMESPACE}" delete configmap "${VAULT_CA_CONFIG_MAP}" \
-    --ignore-not-found >/dev/null 2>&1 || true
-
-  if command -v helm >/dev/null 2>&1; then
-    helmctl uninstall "${VAULT_RELEASE_NAME}" \
-      --namespace "${VAULT_NAMESPACE}" --wait --timeout 60s \
-      >/dev/null 2>&1 || true
-  fi
-  if command -v kubectl >/dev/null 2>&1; then
-    kctl delete namespace "${VAULT_NAMESPACE}" --wait=true --timeout=60s \
-      --ignore-not-found >/dev/null 2>&1 || true
-  fi
-  VAULT_FIXTURE_DEPLOYED=0
-}
-
 cleanup() {
   local exit_code=$?
 
@@ -806,10 +678,6 @@ cleanup() {
   if [ "${EXTERNAL_PG_FIXTURE_DEPLOYED}" = "1" ] \
      || [ "${OPENSHIFT_POSTGRES_SCC_GRANTED}" = "1" ]; then
     cleanup_postgres_fixture "${EXTERNAL_PG_FIXTURE_SECRET}"
-  fi
-
-  if [ "${VAULT_FIXTURE_DEPLOYED}" = "1" ]; then
-    cleanup_vault_fixture
   fi
 
   if [ "${JAEGER_FIXTURE_DEPLOYED}" = "1" ] && [ -n "${KUBE_CONTEXT}" ]; then
@@ -1551,12 +1419,6 @@ start_additional_ca_fixture() {
 
 start_additional_ca_fixture
 
-ACTIVE_CREDENTIAL_DRIVER="${OPENSHELL_E2E_CREDENTIAL_DRIVER:-kubernetes-secrets}"
-if [ "${OPENSHELL_E2E_CREDENTIAL_DRIVERS:-0}" = "1" ] \
-   && [ "${ACTIVE_CREDENTIAL_DRIVER}" = "vault" ]; then
-  deploy_vault_fixture
-fi
-
 helm_extra_args=()
 helm_post_renderer_args=()
 helm_extra_args+=(--set "server.telemetryEnabled=${OPENSHELL_TELEMETRY_ENABLED}")
@@ -1705,21 +1567,6 @@ EOF
   export OPENSHELL_E2E_CORPORATE_PROXY_MODE="${CORPORATE_PROXY_MODE}"
   helm_values_args+=(--values "${ROOT}/deploy/helm/openshell/ci/values-corporate-proxy-e2e.yaml")
   helm_values_args+=(--values "${CORPORATE_PROXY_VALUES}")
-fi
-if [ "${OPENSHELL_E2E_CREDENTIAL_DRIVERS:-0}" = "1" ]; then
-  case "${ACTIVE_CREDENTIAL_DRIVER}" in
-    kubernetes-secrets)
-      helm_values_args+=(--values "${ROOT}/deploy/helm/openshell/ci/values-credential-driver-kubernetes-secrets.yaml")
-      ;;
-    vault)
-      helm_values_args+=(--values "${ROOT}/deploy/helm/openshell/ci/values-credential-driver-vault.yaml")
-      ;;
-    *)
-      echo "ERROR: OPENSHELL_E2E_CREDENTIAL_DRIVER must be kubernetes-secrets or vault, got '${ACTIVE_CREDENTIAL_DRIVER}'" >&2
-      exit 2
-      ;;
-  esac
-  export OPENSHELL_E2E_CREDENTIAL_DRIVER="${ACTIVE_CREDENTIAL_DRIVER}"
 fi
 if [ -n "${OPENSHELL_E2E_KUBE_EXTRA_VALUES:-}" ]; then
   IFS=':' read -r -a extra_values_files <<< "${OPENSHELL_E2E_KUBE_EXTRA_VALUES}"

@@ -77,6 +77,57 @@
       environment:
         DESIRED_VERSION: "v{{ helm_version }}"
 
+    # Installers run on every CI run, because their layer holds per-commit
+    # images, but this layer is cached. Stage what installers deploy besides
+    # OpenShell here, so they need no network: the Agent Sandbox manifest, the
+    # fixture charts and the images of everything they deploy.
+    - name: Create the K3s staging directory
+      ansible.builtin.file:
+        path: /var/lib/openshell/k3s
+        state: directory
+        mode: "0755"
+
+    - name: Stage the Agent Sandbox manifest and fixtures
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "/var/lib/openshell/k3s/{{ item.name }}"
+        mode: "0644"
+      loop:
+        - name: agent-sandbox.yaml
+          src: "{{ agent_sandbox_manifest }}"
+        - name: openbao.tgz
+          src: "{{ openbao_chart }}"
+        - name: openbao-values.yaml
+          src: "{{ openbao_fixture_values }}"
+        - name: postgres.yaml
+          src: "{{ postgres_fixture }}"
+
+    - name: Render the OpenBao fixture
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - template
+          - openbao
+          - /var/lib/openshell/k3s/openbao.tgz
+          - --values=/var/lib/openshell/k3s/openbao-values.yaml
+      register: k3s_openbao_render
+      changed_when: false
+
+    - name: Pull the images the staged manifests use
+      vars:
+        k3s_staged_manifests: >-
+          {{ lookup('ansible.builtin.file', agent_sandbox_manifest) }}
+          {{ lookup('ansible.builtin.file', postgres_fixture) }}
+          {{ k3s_openbao_render.stdout }}
+        k3s_image_pattern: 'image:[ \t]*"?([^\s"]+)'
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, crictl, pull, "{{ item }}"]
+      loop: "{{ k3s_staged_manifests | regex_findall(k3s_image_pattern) | unique }}"
+      register: k3s_image_pull
+      until: k3s_image_pull.rc == 0
+      retries: 5
+      delay: 10
+
     # This layer is cached across runs, so it must not carry cluster
     # credentials: every disk built on it would share one CA, token and admin
     # kubeconfig. Stop K3s and delete the state it created on first start,

@@ -29,7 +29,6 @@ jobs:
       run_integration: ${{ steps.labels.outputs.run_core_e2e }}
       run_core_e2e: ${{ steps.labels.outputs.run_core_e2e }}
       run_kubernetes_ha_e2e: ${{ steps.labels.outputs.run_kubernetes_ha_e2e }}
-      run_kubernetes_credential_drivers_e2e: ${{ steps.labels.outputs.run_kubernetes_credential_drivers_e2e }}
       run_continuity_e2e: ${{ steps.labels.outputs.run_continuity_e2e }}
       run_any_e2e: ${{ steps.labels.outputs.run_any_e2e }}
     steps:
@@ -53,24 +52,21 @@ jobs:
               fi
               run_core_e2e="$(jq -r 'index("test:e2e") != null' <<< "$LABELS_JSON")"
               run_kubernetes_ha_e2e="$(jq -r 'index("test:e2e-kubernetes") != null' <<< "$LABELS_JSON")"
-              run_kubernetes_credential_drivers_e2e="$(jq -r 'index("test:e2e-kubernetes") != null' <<< "$LABELS_JSON")"
               run_continuity_e2e="$(jq -r 'index("test:e2e:continuity") != null' <<< "$LABELS_JSON")"
               ;;
             *)
               sha="$DISPATCH_SHA"
               run_core_e2e=true
               run_kubernetes_ha_e2e=false
-              run_kubernetes_credential_drivers_e2e=false
               run_continuity_e2e=true
               ;;
           esac
           if [ "$should_run" = false ]; then
             run_core_e2e=false
             run_kubernetes_ha_e2e=false
-            run_kubernetes_credential_drivers_e2e=false
             run_continuity_e2e=false
           fi
-          if [ "$run_core_e2e" = "true" ] || [ "$run_kubernetes_ha_e2e" = "true" ] || [ "$run_kubernetes_credential_drivers_e2e" = "true" ]; then
+          if [ "$run_core_e2e" = "true" ] || [ "$run_kubernetes_ha_e2e" = "true" ]; then
             run_any_e2e=true
           else
             run_any_e2e=false
@@ -81,7 +77,6 @@ jobs:
             echo "sha=$sha"
             echo "run_core_e2e=$run_core_e2e"
             echo "run_kubernetes_ha_e2e=$run_kubernetes_ha_e2e"
-            echo "run_kubernetes_credential_drivers_e2e=$run_kubernetes_credential_drivers_e2e"
             echo "run_continuity_e2e=$run_continuity_e2e"
             echo "run_any_e2e=$run_any_e2e"
           } >> "$GITHUB_OUTPUT"
@@ -252,7 +247,7 @@ jobs:
           set -euo pipefail
           # Retry dependency preparation, then build once.
           nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
-          for family in features drivers/docker drivers/podman; do
+          for family in features drivers/docker drivers/kubernetes drivers/podman; do
             nix run .#openshell-test-runner -- build \
               --family "$family" --out "artifacts/e2e-bundles/${family//\//-}"
           done
@@ -266,6 +261,12 @@ jobs:
         with:
           name: openshell-e2e-bundle-drivers-docker-x86_64-unknown-linux-musl
           path: artifacts/e2e-bundles/drivers-docker
+          retention-days: 5
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: openshell-e2e-bundle-drivers-kubernetes-x86_64-unknown-linux-musl
+          path: artifacts/e2e-bundles/drivers-kubernetes
           retention-days: 5
           if-no-files-found: error
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -672,21 +673,6 @@ jobs:
       listener-delivery: ${{ matrix.delivery }}
       listener-takeover: ${{ matrix.takeover }}
 
-  kubernetes-workspace-managed-e2e:
-    needs: [pr_metadata, build-binaries-linux, build-conformance, build-images]
-    if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_core_e2e == 'true'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-    uses: ./.github/workflows/e2e-kubernetes-test.yml
-    with:
-      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      prebuilt-conformance: true
-      image-tag: ${{ needs.pr_metadata.outputs.sha }}
-      job-name: Kubernetes E2E (workspace managed mode)
-      e2e-task: e2e:kubernetes:workspace-managed
-
   kubernetes-external-driver-e2e:
     needs: [pr_metadata, build-binaries-linux, build-conformance, build-gateway-plain, build-external-drivers, build-images]
     if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_core_e2e == 'true'
@@ -704,21 +690,6 @@ jobs:
       gateway-artifact: openshell-gateway-plain-x86_64-unknown-linux-gnu
       external-driver-binary: openshell-driver-kubernetes
       cluster-images: sandbox supervisor
-
-  kubernetes-workspace-operator-e2e:
-    needs: [pr_metadata, build-binaries-linux, build-conformance, build-images]
-    if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_core_e2e == 'true'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-    uses: ./.github/workflows/e2e-kubernetes-test.yml
-    with:
-      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      prebuilt-conformance: true
-      image-tag: ${{ needs.pr_metadata.outputs.sha }}
-      job-name: Kubernetes E2E (workspace operator mode)
-      e2e-task: e2e:kubernetes:workspace-operator
 
   kubernetes-tracing-e2e:
     needs: [pr_metadata, build-binaries-linux, build-conformance, build-images]
@@ -755,21 +726,6 @@ jobs:
       kubernetes-features: e2e,e2e-host-gateway,e2e-kubernetes,e2e-kubernetes-ha
       use-envoy-gateway: true
 
-  kubernetes-credential-drivers-e2e:
-    needs: [pr_metadata, build-binaries-linux, build-conformance, build-images]
-    if: needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_credential_drivers_e2e == 'true'
-    permissions:
-      actions: read
-      contents: read
-      packages: read
-    uses: ./.github/workflows/e2e-kubernetes-test.yml
-    with:
-      checkout-ref: ${{ needs.pr_metadata.outputs.sha }}
-      prebuilt-conformance: true
-      image-tag: ${{ needs.pr_metadata.outputs.sha }}
-      job-name: Kubernetes Credential Drivers E2E
-      e2e-task: e2e:kubernetes:credential-drivers
-
   core-e2e-result:
     name: Core E2E result
     needs:
@@ -787,8 +743,6 @@ jobs:
       - kubernetes-e2e
       - kubernetes-app-listener-e2e
       - kubernetes-external-driver-e2e
-      - kubernetes-workspace-managed-e2e
-      - kubernetes-workspace-operator-e2e
       - kubernetes-tracing-e2e
     if: always() && needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_core_e2e == 'true'
     runs-on: ubuntu-latest
@@ -804,19 +758,6 @@ jobs:
     name: Kubernetes HA E2E result
     needs: [pr_metadata, kubernetes-ha-e2e]
     if: always() && needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_ha_e2e == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/check-job-results
-        with:
-          results: ${{ toJSON(needs) }}
-
-  kubernetes-credential-drivers-e2e-result:
-    name: Kubernetes Credential Drivers E2E result
-    needs: [pr_metadata, kubernetes-credential-drivers-e2e]
-    if: always() && needs.pr_metadata.outputs.should_run == 'true' && needs.pr_metadata.outputs.run_kubernetes_credential_drivers_e2e == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

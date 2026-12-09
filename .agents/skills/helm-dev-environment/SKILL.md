@@ -361,7 +361,7 @@ KUBECONFIG=../../../kubeconfig skaffold run -p high-availability
 The `high-availability` profile expects a Secret named `openshell-ha-pg` in the `openshell`
 namespace with a `uri` key. For local manual testing, either create your own
 PostgreSQL Secret or use the e2e PostgreSQL fixture manifest in
-`e2e/kubernetes/postgres-fixture.yaml`.
+`tests/support/kube/fixtures/postgres.yaml`.
 
 For the `high-availability` profile, return to the repository root and apply the
 GatewayClass and BackendTrafficPolicy manifest after Skaffold has installed
@@ -648,8 +648,9 @@ durable sandbox record.
 The `credential-driver-vault` Skaffold profile applies
 `ci/values-credential-driver-vault.yaml`. Its external OpenBao/Vault backend
 must expose HTTPS at the configured service DNS name and publish the issuing CA
-certificate as the `ca.crt` key in the `openbao-ca` ConfigMap. Local e2e uses
-OpenBao dev TLS and an `openbao-0` DNS alias matching its generated certificate.
+certificate as the `ca.crt` key in the `openbao-ca` ConfigMap. The e2e fixture
+(`tests/tmachine/ansible/playbooks/k3s-openbao.yaml`) generates that CA and an
+`openbao-0` DNS alias its certificate covers.
 The Helm value
 `server.credentialDrivers.vault.caConfigMapName` mounts that key into the
 gateway and renders the driver's `ca_bundle` setting. Non-loopback HTTP

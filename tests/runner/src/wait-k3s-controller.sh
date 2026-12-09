@@ -22,6 +22,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# A booted guest restarts the k3s installer fixtures too. The gateway reaches
+# OpenBao only when a test stores a credential, so its health doesn't cover it.
+if timeout 15s "$k3s" kubectl --request-timeout=10s get namespace openbao >/dev/null 2>&1; then
+  if ! timeout 310s "$k3s" kubectl --request-timeout=10s --namespace=openbao \
+    wait --for=condition=Ready pod/openbao-0 --timeout=300s; then
+    echo "OpenBao did not become ready" >&2
+    exit 1
+  fi
+fi
+
 uid=
 for _ in $(seq "$retries"); do
   uid=$(timeout 15s "$k3s" kubectl --request-timeout=10s apply --filename=- \
