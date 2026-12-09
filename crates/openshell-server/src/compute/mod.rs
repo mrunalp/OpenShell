@@ -10,6 +10,7 @@ mod mutation_guard;
 pub mod provisioning_deadline;
 mod provisioning_operation;
 pub mod rootfs_tar;
+mod windows_pipe;
 
 pub use mutation_guard::MutationScope;
 use mutation_guard::{LocalMutationGuard, LocalMutationLocks, MutationGuard};
@@ -30,7 +31,7 @@ use crate::supervisor_owner::{
 use crate::supervisor_session::SupervisorSessionRegistry;
 use crate::tracing_bus::TracingLogBus;
 use futures::{Stream, StreamExt};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use hyper_util::rt::TokioIo;
 use openshell_core::extension_protocol::{
     ExtensionFamily, NegotiatedExtension, gateway_metadata, negotiate,
@@ -69,7 +70,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, Notify, watch};
 use tonic::transport::Channel;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tonic::transport::Endpoint;
 use tonic::{Code, Request, Status};
 
@@ -85,7 +86,7 @@ const RESUME_INTENT_ANNOTATION: &str = "internal.openshell.ai/resume-intent";
 
 #[cfg(test)]
 use openshell_core::proto::compute::v1::compute_driver_app_endpoints_server::ComputeDriverAppEndpoints as _;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use tower::service_fn;
 use tracing::{Instrument as _, debug, info, warn};
 
@@ -7908,13 +7909,92 @@ pub async fn connect_remote_compute_driver(
     Ok(AcquiredRemoteDriverEndpoint::unmanaged(name, channel))
 }
 
-#[cfg(not(unix))]
+/// Connect to an unmanaged remote compute driver that is already listening on
+/// the local Windows named pipe `pipe_path`, written `\\.\pipe\NAME`, and return
+/// the acquired endpoint.
+///
+/// The gateway does not spawn or own the driver process. The driver owns the
+/// pipe's access list; the gateway only connects. The channel reconnects
+/// through the same connector if the driver restarts.
+#[cfg(windows)]
+pub async fn connect_remote_compute_driver(
+    name: impl Into<String>,
+    pipe_path: &Path,
+) -> Result<AcquiredRemoteDriverEndpoint, ComputeError> {
+    // The driver owns its pipe as the account it runs as, and the gateway is expected
+    // to run as that same account.
+    let trusted = windows_pipe::current_user_sid()
+        .map_err(|error| ComputeError::Message(format!("read the gateway's account: {error}")))?;
+    connect_remote_compute_driver_trusting(name, pipe_path, trusted).await
+}
+
+/// As [`connect_remote_compute_driver`], talking only to a pipe owned by `trusted` (a
+/// SID in text form). The owner is checked every time the channel opens the pipe,
+/// including a reconnect after the driver restarts, so an account that creates the pipe
+/// under the driver's name never receives the gateway's requests. A refusal is final
+/// and is reported with its reason; it is not retried until the deadline.
+#[cfg(windows)]
+async fn connect_remote_compute_driver_trusting(
+    name: impl Into<String>,
+    pipe_path: &Path,
+    trusted: String,
+) -> Result<AcquiredRemoteDriverEndpoint, ComputeError> {
+    let pipe = windows_pipe::pipe_path(pipe_path).map_err(ComputeError::Message)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let refusal = Arc::new(std::sync::Mutex::new(None::<String>));
+    let channel = loop {
+        let connector_pipe = pipe.clone();
+        let trusted = trusted.clone();
+        let refused = refusal.clone();
+        let attempt = Endpoint::from_static("http://[::]:50051")
+            .connect_with_connector(service_fn(move |_: tonic::transport::Uri| {
+                let connector_pipe = connector_pipe.clone();
+                let trusted = trusted.clone();
+                let refused = refused.clone();
+                async move {
+                    let client = windows_pipe::open_pipe(&connector_pipe).await?;
+                    if let Err(error) = windows_pipe::verify_pipe_owner(&client, &trusted) {
+                        *refused.lock().expect("refusal lock") = Some(error.to_string());
+                        return Err(error);
+                    }
+                    Ok(TokioIo::new(client))
+                }
+            }))
+            .await;
+        let refused_reason = refusal.lock().expect("refusal lock").take();
+        if let Some(reason) = refused_reason {
+            return Err(ComputeError::Message(format!(
+                "refusing the remote compute driver pipe '{pipe}': {reason}"
+            )));
+        }
+        match attempt {
+            Ok(channel) => break channel,
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                tracing::debug!(
+                    pipe = %pipe,
+                    %error,
+                    "waiting for remote compute driver pipe"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => {
+                return Err(ComputeError::Message(format!(
+                    "failed to connect to remote compute driver pipe '{pipe}' within 30s: {error}"
+                )));
+            }
+        }
+    };
+    Ok(AcquiredRemoteDriverEndpoint::unmanaged(name, channel))
+}
+
+#[cfg(not(any(unix, windows)))]
 pub async fn connect_remote_compute_driver(
     _name: impl Into<String>,
     _socket_path: &Path,
 ) -> Result<AcquiredRemoteDriverEndpoint, ComputeError> {
     Err(ComputeError::Message(
-        "remote compute driver endpoints require unix domain socket support".to_string(),
+        "remote compute driver endpoints require unix domain socket or Windows named pipe support"
+            .to_string(),
     ))
 }
 
@@ -19753,6 +19833,164 @@ mod tests {
                 .to_string()
                 .contains("did not provide protocol metadata")
         );
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn remote_compute_driver_connects_over_a_windows_named_pipe() {
+        use crate::test_support::FakeComputeDriver;
+
+        let pipe = format!(
+            r"\\.\pipe\openshell-test-driver-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let driver = FakeComputeDriver::new();
+        let _server = driver.serve_named_pipe(&pipe).unwrap();
+
+        // Trust the account that actually owns the test's pipe. (A pipe created by an
+        // elevated process is owned by the Administrators group, not by the user, so the
+        // gateway's own account cannot be assumed here.)
+        let owner = test_pipe_owner(&pipe);
+        let endpoint = connect_remote_compute_driver_trusting("pipe-test", Path::new(&pipe), owner)
+            .await
+            .expect("connect over the named pipe");
+        assert_eq!(endpoint.name, "pipe-test");
+        let remote = RemoteComputeDriver::new(endpoint.channel);
+        let capabilities = remote
+            .get_capabilities(Request::new(GetCapabilitiesRequest {
+                gateway: Some(gateway_metadata(ExtensionFamily::Compute)),
+            }))
+            .await
+            .expect("an RPC crosses the named pipe")
+            .into_inner();
+        assert!(
+            capabilities.extension.is_some(),
+            "the driver's reply, not a transport default, came back"
+        );
+    }
+
+    /// The account that owns the named pipe `pipe`, as the gateway would see it.
+    #[cfg(windows)]
+    fn test_pipe_owner(pipe: &str) -> String {
+        let client = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(pipe)
+            .expect("open the test pipe");
+        windows_pipe::pipe_owner_sid(&client).expect("read the pipe's owner")
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn the_channel_reconnects_after_the_driver_restarts() {
+        use crate::test_support::{FakeComputeDriver, FakeComputeDriverCall};
+
+        let pipe = unique_test_pipe("reconnect");
+        let first = FakeComputeDriver::new();
+        let first_server = first.serve_named_pipe(&pipe).unwrap();
+        let owner = test_pipe_owner(&pipe);
+        let endpoint =
+            connect_remote_compute_driver_trusting("reconnect-test", Path::new(&pipe), owner)
+                .await
+                .expect("connect over the named pipe");
+        let remote = RemoteComputeDriver::new(endpoint.channel);
+        let capabilities = || {
+            remote.get_capabilities(Request::new(GetCapabilitiesRequest {
+                gateway: Some(gateway_metadata(ExtensionFamily::Compute)),
+            }))
+        };
+        capabilities().await.expect("the first driver answers");
+        assert_eq!(first.calls(), vec![FakeComputeDriverCall::GetCapabilities]);
+
+        // The driver stops and a new one starts on the same pipe.
+        drop(first_server);
+        let second = FakeComputeDriver::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let _second_server = loop {
+            match second.serve_named_pipe(&pipe) {
+                Ok(server) => break server,
+                Err(error) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the pipe was never released: {error}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        };
+
+        // The gateway's existing channel finds the new driver without being rebuilt.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while second.calls().is_empty() {
+            let _ = capabilities().await;
+            assert!(
+                Instant::now() < deadline,
+                "the channel did not reconnect to the restarted driver"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(
+            second.calls().first(),
+            Some(&FakeComputeDriverCall::GetCapabilities)
+        );
+    }
+
+    #[cfg(windows)]
+    fn unique_test_pipe(label: &str) -> String {
+        format!(
+            r"\\.\pipe\openshell-test-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn a_pipe_owned_by_another_account_is_refused_at_once() {
+        use crate::test_support::FakeComputeDriver;
+
+        let pipe = unique_test_pipe("owner");
+        let driver = FakeComputeDriver::new();
+        let _server = driver.serve_named_pipe(&pipe).unwrap();
+        // The Everyone SID stands in for "the account the gateway trusts", so the account
+        // that really owns this pipe is the other one.
+        let started = Instant::now();
+        let refused = connect_remote_compute_driver_trusting(
+            "owner-test",
+            Path::new(&pipe),
+            "S-1-1-0".to_string(),
+        )
+        .await;
+        let error = refused.expect_err("a pipe owned by another account is refused");
+        assert!(error.to_string().contains("owned by"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a refusal must not be retried until the 30 s connect deadline, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_gateways_own_account_is_a_sid() {
+        let sid = windows_pipe::current_user_sid().expect("read the gateway's account");
+        assert!(sid.starts_with("S-1-"), "{sid}");
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn remote_compute_driver_rejects_a_path_that_is_not_a_local_named_pipe() {
+        for path in [r"C:\run\openshell\driver.sock", r"\\server\pipe\driver"] {
+            let error = connect_remote_compute_driver("pipe-test", Path::new(path))
+                .await
+                .expect_err("only a local named pipe is accepted on Windows");
+            assert!(error.to_string().contains(r"\\.\pipe\NAME"), "{error}");
+        }
     }
 
     #[tokio::test]

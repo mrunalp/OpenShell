@@ -228,8 +228,9 @@ struct RunArgs {
     )]
     compute_driver: Option<String>,
 
-    /// Path to a Unix domain socket served by a remote compute driver
-    /// implementing `compute_driver.proto`.
+    /// Path to a Unix domain socket, or on Windows a local named pipe
+    /// (`\\.\pipe\NAME`), served by a remote compute driver implementing
+    /// `compute_driver.proto`.
     ///
     /// When set, the socket is associated with the driver name supplied by
     /// `--compute-driver` or `OPENSHELL_COMPUTE_DRIVER` and replaces normal
