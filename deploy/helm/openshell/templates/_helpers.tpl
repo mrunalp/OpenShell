@@ -352,6 +352,19 @@ Name of the Secret holding gateway-minted sandbox JWT signing material.
 {{- end }}
 
 {{/*
+appProtocol for the gateway gRPC Service ports. A missing service.appProtocol,
+as in values reused from an older release, keeps the previous grpc hint; an
+explicit empty string omits the field.
+*/}}
+{{- define "openshell.serviceAppProtocol" -}}
+{{- if hasKey .Values.service "appProtocol" -}}
+{{- .Values.service.appProtocol -}}
+{{- else -}}
+grpc
+{{- end -}}
+{{- end }}
+
+{{/*
 gRPC endpoint sandbox pods use to call back into the gateway. An explicit
 .Values.server.grpcEndpoint is used verbatim. Otherwise it is derived from
 the in-cluster Service DNS, release namespace, service port, and disableTls

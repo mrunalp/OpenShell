@@ -299,6 +299,8 @@ service:
   type: ClusterIP
   # -- Gateway gRPC/HTTP service port.
   port: 8080
+  # -- appProtocol on the gateway and per-replica Service gRPC ports. Gateway API implementations read it to pick the backend protocol. Envoy Gateway accepts `grpc`. Traefik needs `kubernetes.io/h2c` when the pod serves plaintext (server.disableTls=true) and `https` when the pod serves TLS. Set to "" to omit the field.
+  appProtocol: grpc
   # -- Gateway health service port.
   healthPort: 8081
   # -- Gateway metrics service port (1-65535). Disable the endpoint with metrics.enabled, not port 0 or false.
