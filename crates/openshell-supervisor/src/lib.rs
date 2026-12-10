@@ -2491,6 +2491,19 @@ mod baseline_tests {
     }
 
     #[test]
+    fn baseline_read_only_omits_cgroup() {
+        let (ro, rw) = proxy_baseline_paths();
+        assert!(
+            !ro.contains(&"/sys/fs/cgroup".to_string()),
+            "baseline read_only must not implicitly add /sys/fs/cgroup"
+        );
+        assert!(
+            !rw.contains(&"/sys/fs/cgroup".to_string()),
+            "baseline read_write must not include /sys/fs/cgroup"
+        );
+    }
+
+    #[test]
     fn no_duplicate_paths_in_baseline() {
         let (ro, rw) = proxy_baseline_paths();
         // No path should appear in both lists.
