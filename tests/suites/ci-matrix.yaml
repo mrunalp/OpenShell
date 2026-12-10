@@ -80,7 +80,6 @@ rows:
   - { suite: features/oci-image,                 environment: ubuntu-docker-rootful,                       installer: deb }
   - { suite: features/ocsf,                      environment: ubuntu-docker-rootful,                       installer: deb }
   - { suite: features/otlp-relay-inactive,       environment: ubuntu-docker-rootful,                       installer: deb }
-  - { suite: features/provider-refresh,          environment: ubuntu-docker-rootful,                       installer: deb }
   - { suite: features/resource-limits,           environment: ubuntu-docker-rootful,                       installer: deb }
   - { suite: features/routable-host-ip,          environment: ubuntu-docker-rootful,                       installer: deb }
   - { suite: features/service-exposure,          environment: ubuntu-docker-rootful,                       installer: deb }
@@ -88,6 +87,7 @@ rows:
   - { suite: conformance,                        environment: ubuntu-docker-rootful,                       installer: deb-external-docker-driver }
   - { suite: continuity/upgrade,                 environment: ubuntu-docker-rootful,                       installer: deb-upgrade-source }
   - { suite: features/additional-ca,             environment: ubuntu-docker-rootful-additional-ca,         installer: deb }
+  - { suite: features/provider-refresh,          environment: ubuntu-docker-rootful-additional-ca,         installer: deb }
   - { suite: features/provider-rotation,         environment: ubuntu-docker-rootful-additional-ca,         installer: deb }
   - { suite: features/cdi,                       environment: ubuntu-docker-rootful-cdi,                   installer: deb }
   - { suite: conformance,                        environment: ubuntu-docker-rootful-config-push,           installer: deb }
@@ -102,13 +102,13 @@ rows:
   - { suite: features/host-gateway,              environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/oci-image,                 environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/ocsf,                      environment: fedora-podman-rootful,                       installer: rpm }
-  - { suite: features/provider-refresh,          environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/resource-limits,           environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/routable-host-ip,          environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/service-exposure,          environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: features/transparent-tcp,           environment: fedora-podman-rootful,                       installer: rpm }
   - { suite: continuity/upgrade,                 environment: fedora-podman-rootful,                       installer: rpm-upgrade-source }
   - { suite: features/additional-ca,             environment: fedora-podman-rootful-additional-ca,         installer: rpm }
+  - { suite: features/provider-refresh,          environment: fedora-podman-rootful-additional-ca,         installer: rpm }
   - { suite: features/provider-rotation,         environment: fedora-podman-rootful-additional-ca,         installer: rpm }
   - { suite: features/cdi,                       environment: fedora-podman-rootful-cdi,                   installer: rpm }
   - { suite: features/corporate-proxy,           environment: fedora-podman-rootful-corporate-proxy,       installer: rpm }
@@ -122,12 +122,12 @@ rows:
   - { suite: features/host-gateway,              environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: features/oci-image,                 environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: features/ocsf,                      environment: fedora-podman-rootless,                      installer: rpm }
-  - { suite: features/provider-refresh,          environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: features/resource-limits,           environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: features/service-exposure,          environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: features/transparent-tcp,           environment: fedora-podman-rootless,                      installer: rpm }
   - { suite: continuity/upgrade,                 environment: fedora-podman-rootless,                      installer: rpm-upgrade-source }
   - { suite: features/additional-ca,             environment: fedora-podman-rootless-additional-ca,        installer: rpm }
+  - { suite: features/provider-refresh,          environment: fedora-podman-rootless-additional-ca,        installer: rpm }
   - { suite: features/cdi,                       environment: fedora-podman-rootless-cdi,                  installer: rpm }
   - { suite: features/corporate-proxy,           environment: fedora-podman-rootless-corporate-proxy,      installer: rpm }
   - { suite: features/driver-config,             environment: fedora-podman-rootless-driver-config,        installer: rpm }

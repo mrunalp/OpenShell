@@ -3479,9 +3479,12 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "host-server-support",
+ "openshell-crypto",
  "openshell-testkit",
  "prost-types",
+ "rcgen",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

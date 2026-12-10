@@ -80,11 +80,6 @@ path = "tests/ephemeral_cleanup.rs"
 required-features = ["e2e"]
 
 [[test]]
-name = "provider_github_app"
-path = "tests/provider_github_app.rs"
-required-features = ["e2e-podman"]
-
-[[test]]
 name = "vm_corporate_proxy"
 path = "tests/vm_corporate_proxy.rs"
 required-features = ["e2e-vm"]

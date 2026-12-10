@@ -294,23 +294,6 @@ nix run .#openshell-test-runner -- run \
 
 A local run does not replace the required PR E2E gate.
 
-### Run only the GitHub App provider regression
-
-The GitHub App sandbox regression runs in the curated `e2e:podman:ci` suite
-used by the branch Podman E2E job. It is also independently selectable:
-
-```shell
-OPENSHELL_E2E_PODMAN_TEST=provider_github_app mise run e2e:podman
-```
-
-It builds a tool image with `gh` and Git, then uses a local installation-token
-issuer and authenticated HTTPS API/Git fixture. It checks both clients across
-12 rotations, revocation after reconfiguration, and a fresh process using the
-replacement handle. No live GitHub app or installation is required. It needs
-the wrapper-managed gateway so it can temporarily trust the fixture CA; the
-original gateway configuration is restored afterward. The OAuth counterpart
-is the `features/provider-refresh` testkit suite.
-
 ## Informational security reports
 
 Security workflows run on GitHub-hosted runners. The PR-oriented workflows receive no secrets and run

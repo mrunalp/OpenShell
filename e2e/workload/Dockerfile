@@ -11,10 +11,11 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 # system /usr/bin/python3 directly, so both stay.
 ARG PYTHON_VERSION
 # curl and openssl also support the Rust Docker tests sharing this fixture, and
-# the e2e/rust OTLP relay tests export spans with requests.
+# the e2e/rust OTLP relay tests export spans with requests. The provider-refresh
+# suite's GitHub App test runs gh and git.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bash ca-certificates curl git openssl python3 python-is-python3 \
+        bash ca-certificates curl gh git openssl python3 python-is-python3 \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then userdel ubuntu; fi \
     && if getent group ubuntu >/dev/null; then groupdel ubuntu; fi \
