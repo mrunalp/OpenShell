@@ -13,12 +13,12 @@ mise run ci            # Everything: lint, compile checks, and tests
 ```text
 crates/*/src/          # Inline #[cfg(test)] modules
 crates/*/tests/        # Rust integration tests
-e2e/workload/          # E2E Python image the sandboxes run python3, curl, and git from
 e2e/rust/              # Rust CLI E2E tests
 tests/testkit/         # Support library for SDK-driven E2E suites
 tests/suites/          # E2E suites, grouped by test family
 tests/tmachine/        # QEMU test machines, Ansible playbooks, and the Session API
 tests/runner/          # openshell-test-runner: runs a test family in a tmachine environment
+tests/workload/        # E2E Python image the sandboxes run python3, curl, and git from
 ```
 
 ## E2E suite quickstart
@@ -471,10 +471,10 @@ nix run .#openshell-test-runner -- run \
   --family continuity --disruption upgrade
 ```
 
-### E2E Python image (`e2e/workload/`)
+### E2E Python image (`tests/workload/`)
 
 `tasks/scripts/e2e-build-workload.sh` builds `openshell/e2e-python:dev` from
-`e2e/workload/Dockerfile`; `testkit::python_image()` and the Rust Docker
+`tests/workload/Dockerfile`; `testkit::python_image()` and the Rust Docker
 harness select it for tests that need Python, Git, curl, openssl, or the
 `sandbox` user. This Noble-based fixture also has a writable `/sandbox/.venv`.
 Its Python version comes from `.python-version`. The production workload

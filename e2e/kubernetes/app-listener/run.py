@@ -119,7 +119,7 @@ def main():
         stderr=subprocess.DEVNULL,
         timeout=30,
     ).returncode:
-        run(["bash", str(ROOT / "e2e/support/install-agent-sandbox.sh"), *kube_args])
+        run(["bash", str(ROOT / "tasks/scripts/install-agent-sandbox.sh"), *kube_args])
     assert cli.is_file(), f"Build the CLI or set OPENSHELL_BIN: {cli}"
     run(["kubectl", *kube_args, "create", "namespace", namespace])
     try:

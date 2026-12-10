@@ -537,6 +537,10 @@ jobs:
           cargo nextest run --locked --profile ci -p openshell-gateway --all-targets --no-default-features --features driver-launcher
           cargo nextest run --locked --profile ci -p openshell-gateway --all-targets --no-default-features --features compute-driver-kubernetes
 
+      - name: Verify driver-free gateway boundary
+        shell: nix develop -c bash -euo pipefail {0}
+        run: tasks/scripts/verify-no-compute-drivers.sh
+
   rust-gateway-extended-features:
     name: Rust gateway extended features
     runs-on: openshell-hosted-amd64-16

@@ -122,6 +122,10 @@ run = [
 description = "Verify the defaults-without-telemetry feature alias matches default minus telemetry and cannot be used additively"
 run = "tasks/scripts/verify-defaults-without-telemetry.sh"
 
+["rust:verify:no-compute-drivers"]
+description = "Verify the gateway builds without compiled compute drivers and core/server hold no driver-specific code"
+run = "tasks/scripts/verify-no-compute-drivers.sh"
+
 ["rust:verify:system-ca-roots"]
 description = "Verify system CA roots build mode compiles and excludes bundled Mozilla root crates"
 run = [

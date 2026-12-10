@@ -99,7 +99,7 @@ The `kubernetes` job can be reproduced on any machine with Docker and `mise inst
 ```shell
 kind create cluster --name release-canary-local
 
-bash e2e/support/install-agent-sandbox.sh
+bash tasks/scripts/install-agent-sandbox.sh
 
 helm install openshell oci://quay.io/ai-openshell/charts/openshell \
   --version 0.0.0-dev \

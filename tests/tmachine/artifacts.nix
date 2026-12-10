@@ -239,10 +239,10 @@ rec {
 
       docker build \
         --platform linux/${dockerArch} \
-        --file e2e/workload/Dockerfile \
+        --file tests/workload/Dockerfile \
         --build-arg "PYTHON_VERSION=$(cat .python-version)" \
         --tag openshell/e2e-python:dev \
-        e2e/workload
+        tests/workload
 
       mkdir -p artifacts/images
       docker save \

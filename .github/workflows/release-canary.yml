@@ -255,7 +255,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
-            e2e/support/install-agent-sandbox.sh
+            tasks/scripts/install-agent-sandbox.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -269,7 +269,7 @@ jobs:
           wait: 120s
 
       - name: Install Agent Sandbox controller
-        run: bash e2e/support/install-agent-sandbox.sh
+        run: bash tasks/scripts/install-agent-sandbox.sh
 
       - name: Install OpenShell Helm chart from Quay
         run: |

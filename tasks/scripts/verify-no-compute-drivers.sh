@@ -4,17 +4,21 @@
 
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Verify the gateway builds without compiled compute drivers, that no driver
+# crate is in the gateway or server dependency graph, and that core and server
+# hold no backend-specific compute-driver code.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
 
 echo "Building gateway without compiled compute drivers..."
-cargo build -p openshell-gateway --bin openshell-gateway \
+cargo build --locked -p openshell-gateway --bin openshell-gateway \
   --no-default-features --features telemetry
-cargo check -p openshell-core --no-default-features --all-targets
+cargo check --locked -p openshell-core --no-default-features --all-targets
 
-dependency_tree="$(cargo tree -p openshell-gateway \
+dependency_tree="$(cargo tree --locked -p openshell-gateway \
   --no-default-features --features telemetry --edges normal)"
-server_dependency_tree="$(cargo tree -p openshell-server --edges normal)"
+server_dependency_tree="$(cargo tree --locked -p openshell-server --edges normal)"
 for driver in \
   openshell-driver-docker \
   openshell-driver-kubernetes \
@@ -30,12 +34,12 @@ for driver in \
   fi
 done
 
-if rg -n \
+if grep -rEn \
   'ComputeDriverKind|openshell_driver_(docker|podman|kubernetes)([^_[:alnum:]]|$)|ComputeRuntime::new_(docker|podman|kubernetes)|VmComputeConfig|compute::vm|driver_config::builtin|libkrun|gvproxy|qemu' \
   crates/openshell-core crates/openshell-server; then
   echo "ERROR: backend-specific compute-driver knowledge leaked into core/server" >&2
   exit 1
 fi
 
-"${ROOT}/target/debug/openshell-gateway" --version
+"${CARGO_TARGET_DIR:-${ROOT}/target}/debug/openshell-gateway" --version
 echo "Driver-free gateway build passed."

@@ -1384,7 +1384,7 @@ fi
 # by the upstream agent-sandbox-controller. Without the CRD + controller,
 # every gateway K8s call 404s and CreateSandbox never produces a Pod.
 AGENT_SANDBOX_VERSION="${AGENT_SANDBOX_VERSION}" \
-  bash "${ROOT}/e2e/support/install-agent-sandbox.sh" --context "${KUBE_CONTEXT}"
+  bash "${ROOT}/tasks/scripts/install-agent-sandbox.sh" --context "${KUBE_CONTEXT}"
 
 # Detect OpenShift up front so fixtures deployed below can apply SCC-compatible
 # handling; the gateway setup further down reuses this flag.
