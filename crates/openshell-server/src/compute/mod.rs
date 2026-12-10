@@ -2317,6 +2317,10 @@ impl ComputeRuntime {
                     Code::FailedPrecondition => {
                         Status::failed_precondition(status.message().to_string())
                     }
+                    Code::ResourceExhausted => Status::resource_exhausted(format!(
+                        "create sandbox failed: {}",
+                        status.message()
+                    )),
                     _ => Status::internal(format!("create sandbox failed: {}", status.message())),
                 };
                 return Err(self
@@ -22309,6 +22313,36 @@ endpoint = { kind = "unix", socket_path = "/run/agent-substrate/isolation.sock" 
         })
         .await
         .expect("actual rejection cleans the upload");
+    }
+
+    #[tokio::test]
+    async fn create_rejected_for_capacity_keeps_resource_exhausted() {
+        let driver = ControlledDriver::new();
+        *driver.create_error.lock().unwrap() =
+            Some(Status::resource_exhausted("no room for another sandbox"));
+        // Rejection left no compute resource, so DELETE confirms absence.
+        driver.set_delete_outcome(ControlledDeleteOutcome::Ok(false));
+        let runtime = test_runtime(driver).await;
+        let sandbox = sandbox_record("sb-no-room", "no-room", SandboxPhase::Provisioning);
+        let error = runtime
+            .create_sandbox(sandbox, None, false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Code::ResourceExhausted);
+        assert_eq!(
+            error.message(),
+            "create sandbox failed: no room for another sandbox"
+        );
+        assert!(
+            runtime
+                .store
+                .get_message::<Sandbox>("sb-no-room")
+                .await
+                .unwrap()
+                .is_none(),
+            "failed-create cleanup did not finish: {}",
+            error.message()
+        );
     }
 
     #[tokio::test]
