@@ -74,6 +74,10 @@ and Git from the flake lockfile.
 It uses Buf's `FILE` policy for the `proto/`
 module, covering SDK descriptors and extension contracts. Storage-only protobufs
 remain subject to their separate durability checks.
+The seven reserved field removals in the experimental application-endpoint
+migration (#6363) are explicitly accepted by the checker. This extension requires
+gateway and driver upgrades together. Other driver changes and public APIs remain
+checked, including wire-type changes and any additional field removals.
 
 Branch Checks compares the prospective merge tree with the PR target commit,
 so additions on the target do not look like deletions in an outdated PR. Merge

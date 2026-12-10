@@ -199,7 +199,11 @@ the shared `check-protobuf-compatibility` action with `nix run .#check-protobuf-
 During `0.x`, a minor train permits compatibility findings
 as warnings; a patch train or no active train rejects them. Compare the current
 train's version with the latest stable release; commit messages are irrelevant.
-Compilation, baseline, and tool errors remain fatal. The `protobuf_compatibility` suite participates in
+Compilation, baseline, and tool errors remain fatal.
+The checker explicitly accepts the seven reserved field removals from the
+version-locked experimental application-endpoint migration (#6363); additional
+removals and wire-type changes still fail. See `CI.md` for the scope.
+The `protobuf_compatibility` suite participates in
 the `release-tag-v1` qualification profile. Pre-release calls the reusable
 `release-qualification.yml` workflow after building, in parallel with publication. Release
 selects the latest passing prerelease for the requested version and branch,

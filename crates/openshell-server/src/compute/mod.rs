@@ -1346,12 +1346,10 @@ impl openshell_core::proto::compute::v1::compute_driver_app_endpoints_server::Co
     async fn resolve_supervisor_app_endpoint(
         &self,
         request: Request<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest>,
-    ) -> Result<
-        tonic::Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>,
-        Status,
-    > {
+    ) -> Result<tonic::Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>, Status> {
         self.app_endpoints_client.clone().resolve_supervisor_app_endpoint(request).await
     }
+
 }
 
 type LifecycleChanged = Box<dyn Fn(&str) + Send + Sync>;
@@ -7535,21 +7533,21 @@ impl ComputeRuntime {
     /// Resolve app endpoints independently of ordinary sandbox observation.
     pub(crate) async fn supervisor_app_endpoint(
         &self,
-        sandbox: &Sandbox,
+        member_id: &str,
+        runtime_address: &str,
     ) -> Result<Option<openshell_core::proto::compute::v1::SupervisorAppEndpoint>, Status> {
         let Some(resolver) = self.app_endpoint_resolver.clone() else {
             return Ok(None);
         };
-        let id = sandbox.object_id().to_string();
         let request = openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest {
-            sandbox_id: id.clone(),
-            name: sandbox.object_name().to_string(),
+            member_id: member_id.to_string(),
+            runtime_address: runtime_address.to_string(),
         };
         let response = match self
             .driver
             .call(
                 openshell_otel::rpc::RESOLVE_SUPERVISOR_APP_ENDPOINT,
-                Some(&id),
+                None,
                 |_driver| async move {
                     resolver
                         .resolve_supervisor_app_endpoint(Request::new(request))
@@ -7562,12 +7560,12 @@ impl ComputeRuntime {
             Err(status) if status.code() == Code::Unimplemented => return Ok(None),
             Err(status) => return Err(status),
         };
-        if response.sandbox_id != id {
+        if response.member_id != member_id || response.runtime_address != runtime_address {
             return Err(Status::failed_precondition(
-                "driver returned a different sandbox",
+                "driver returned a different supervisor host",
             ));
         }
-        Ok(response.supervisor_app_endpoint)
+        Ok(response.endpoint)
     }
 
     async fn get_driver_sandbox(
@@ -9510,17 +9508,14 @@ impl openshell_core::proto::compute::v1::compute_driver_app_endpoints_server::Co
     async fn resolve_supervisor_app_endpoint(
         &self,
         request: Request<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest>,
-    ) -> Result<
-        tonic::Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>,
-        Status,
-    > {
-        Ok(tonic::Response::new(
-            openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse {
-                sandbox_id: request.into_inner().sandbox_id,
-                supervisor_app_endpoint: self.app_endpoint.clone(),
-            },
-        ))
+    ) -> Result<tonic::Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>, Status> {
+        let request = request.into_inner();
+        Ok(tonic::Response::new(openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse {
+            member_id: request.member_id, runtime_address: request.runtime_address,
+            endpoint: self.app_endpoint.as_ref().map(|endpoint| openshell_core::proto::compute::v1::SupervisorAppEndpoint { host: endpoint.host.clone(), port: endpoint.port }),
+        }))
     }
+
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -10404,15 +10399,8 @@ mod tests {
     impl openshell_core::proto::compute::v1::compute_driver_app_endpoints_server::ComputeDriverAppEndpoints for TestDriver {
         async fn resolve_supervisor_app_endpoint(
             &self,
-            _request: Request<
-                openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest,
-            >,
-        ) -> Result<
-            tonic::Response<
-                openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse,
-            >,
-            Status,
-        > {
+            _request: Request<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest>,
+        ) -> Result<tonic::Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>, Status> {
             match self.endpoint_resolution.clone() {
                 Some(Ok(response)) => Ok(tonic::Response::new(response)),
                 Some(Err(code)) => Err(Status::new(code, "endpoint lookup failed")),
@@ -10441,32 +10429,32 @@ mod tests {
         let endpoint = SupervisorAppEndpoint {
             host: "10.0.0.7".into(),
             port: 9443,
-            runtime_identity: "runtime-a".into(),
-            ..Default::default()
         };
-        let sandbox = sandbox_record("sandbox", "demo", SandboxPhase::Ready);
         let cases = [
             (None, Ok(None)),
             (Some(Err(Code::Unimplemented)), Ok(None)),
             (Some(Err(Code::Unavailable)), Err(Code::Unavailable)),
             (
                 Some(Ok(ResolveSupervisorAppEndpointResponse {
-                    sandbox_id: "sandbox".into(),
-                    supervisor_app_endpoint: None,
+                    member_id: "member".into(),
+                    runtime_address: "10.0.9.9:5500".into(),
+                    endpoint: None,
                 })),
                 Ok(None),
             ),
             (
                 Some(Ok(ResolveSupervisorAppEndpointResponse {
-                    sandbox_id: "other-sandbox".into(),
-                    supervisor_app_endpoint: Some(endpoint.clone()),
+                    member_id: "other-member".into(),
+                    runtime_address: "10.0.9.9:5500".into(),
+                    endpoint: Some(endpoint.clone()),
                 })),
                 Err(Code::FailedPrecondition),
             ),
             (
                 Some(Ok(ResolveSupervisorAppEndpointResponse {
-                    sandbox_id: "sandbox".into(),
-                    supervisor_app_endpoint: Some(endpoint.clone()),
+                    member_id: "member".into(),
+                    runtime_address: "10.0.9.9:5500".into(),
+                    endpoint: Some(endpoint.clone()),
                 })),
                 Ok(Some(endpoint)),
             ),
@@ -10486,7 +10474,7 @@ mod tests {
                 .with_app_endpoint_resolver(Some(driver));
             assert_eq!(
                 runtime
-                    .supervisor_app_endpoint(&sandbox)
+                    .supervisor_app_endpoint("member", "10.0.9.9:5500")
                     .await
                     .map_err(|s| s.code()),
                 expected
@@ -20044,8 +20032,8 @@ mod tests {
             let error = remote
                 .resolve_supervisor_app_endpoint(Request::new(
                     openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest {
-                        sandbox_id: sandbox.id.clone(),
-                        name: sandbox.name.clone(),
+                        member_id: "member".into(),
+                        runtime_address: "10.0.9.9:5500".into(),
                     },
                 ))
                 .await

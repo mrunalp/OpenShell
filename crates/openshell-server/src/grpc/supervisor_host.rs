@@ -145,13 +145,27 @@ impl SupervisorHost for SupervisorHostService {
             return Err(Status::unavailable("gateway is shutting down"));
         }
         let state = self.state.clone();
-        let (member_id, outbound) = controller
-            .attach(
-                identity,
-                request.into_inner(),
-                |member_id, accepts_redirect| host_home(&state, member_id, accepts_redirect),
-            )
-            .await?;
+        let registration_state = state.clone();
+        let (member_id, outbound) =
+            controller
+                .attach_with_app_endpoint(
+                    identity,
+                    request.into_inner(),
+                    |member_id, accepts_redirect| host_home(&state, member_id, accepts_redirect),
+                    |hello| {
+                        let state = &state;
+                        async move {
+                            crate::supervisor_pool::app_registration::cached(state, &hello).await
+                        }
+                    },
+                    move |hello| {
+                        let state = registration_state.clone();
+                        async move {
+                            crate::supervisor_pool::app_registration::register(&state, &hello).await
+                        }
+                    },
+                )
+                .await?;
         let handoff = futures::stream::once(async move {
             let stopping = *state.supervisor_sessions.subscribe_shutdown().borrow();
             stopping

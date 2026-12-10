@@ -385,6 +385,18 @@ e2e/with-kube-gateway.sh cargo test -p openshell-driver-kubernetes --lib \
 
 ### Shared supervisor topology
 
+Application-listener registration validates the shared supervisor Pod and its
+configured Service once per host process through
+`ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint`. The request names a
+member and its runtime address; the response contains the trusted listener's
+host and port. Registration does not read
+Sandbox resources. The gateway binds this listener to authenticated host
+membership, then uses its assignments and supervisor attachment reports to
+validate installations. Application discovery uses shared-host registration.
+If validation is unavailable, the host still accepts sandbox assignments while
+the gateway retries listener registration. Application publication waits for a
+verified endpoint.
+
 With `supervisor_topology = "gateway"`, each new runtime
 generation becomes a sandbox instance on one supervisor process that Helm
 deploys in the gateway namespace, instead of a supervisor Pod and boundary

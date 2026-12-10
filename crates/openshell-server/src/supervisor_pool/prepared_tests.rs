@@ -528,6 +528,23 @@ async fn claim_adopts_physical_identity_and_issues_bound_credentials() {
     let registration = SandboxInstanceRegistration::from_assignment(&published).unwrap();
     let after = fixture.identity("sandbox-a").await;
     assert_eq!(
+        app_assignment::route(&pool.store, "sandbox-a", after.runtime_generation.as_str())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(prepared.registration.route.as_str())
+    );
+    assert!(
+        app_assignment::route(
+            &pool.store,
+            "sandbox-a",
+            request.expected_generation.as_str()
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
         after.runtime_generation.as_str(),
         prepared.registration.runtime_descriptor.generation
     );

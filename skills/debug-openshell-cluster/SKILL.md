@@ -1969,6 +1969,15 @@ error; the last installed route set remains until explicit invalidation or
 attachment shutdown.
 
 Both discovery RPCs return `FAILED_PRECONDITION` while the app listener is disabled.
+
+Experimental service discovery supports only shared supervisors
+(`supervisor_topology = "gateway"`); dedicated-topology discovery is unsupported.
+When upgrading from per-sandbox endpoint resolution, recreate existing sandboxes:
+restarting gateways or supervisors does not add the required assignment lookups.
+During an HA rolling upgrade, sandboxes created by old gateway replicas also lack
+those lookups. Finish upgrading every gateway replica, then recreate affected
+sandboxes before diagnosing missing routes as listener-registration failures.
+
 Use `openshell.v1.ServiceDiscovery` with `sandbox:read` and an explicit workspace
 or reader grant. Successful responses are complete replacements. Remove absent
 routes, preserve the hostname as TLS SNI/HTTP authority, and choose cache retention
@@ -1982,6 +1991,18 @@ records referenced by its installations. An edit to one service does not
 withdraw unrelated services. For shared pools, check assignment generation,
 owner epoch and the acknowledged ready report against the returned Pod IP/app
 port. A missing member/session heartbeat alone does not withdraw the location.
+Shared hosts register their app endpoint against the supervisor Pod and Service
+through `ResolveSupervisorAppEndpoint(member_id, runtime_address)` when a new
+process attaches. Reconnects of that process reuse its persisted
+registration. Installation reports then validate against gateway assignment and
+attachment records without looking up individual Kubernetes Sandbox resources.
+The gateway selects the assignment through a durable lookup by immutable sandbox
+ID and runtime generation; the supervisor report supplies no assignment handle.
+For a host missing application discovery, check the Pod's app port, listener environment,
+runtime address and configured Service selector. Kubernetes API availability is
+required to register a new process's listener, not to attach the host or accept
+sandbox assignments. The gateway retries listener registration in the background;
+the endpoint becomes publishable after verification.
 A confirmed takeover fences previous-owner boundary connections; sockets are not
 migrated. Verify unchanged workload identity and successful reconnection.
 

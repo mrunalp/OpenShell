@@ -1123,6 +1123,10 @@ pub(crate) async fn run_server(
             state.credentials.clone(),
             state.replica_id.clone(),
             state.supervisor_spread.clone(),
+            config
+                .supervisor_app_listener
+                .enabled
+                .then_some(config.supervisor_app_listener.port),
         )
         .start(shutdown_rx.clone());
         spawn_supervisor_token_refresh(authority, ttl, controller.clone(), shutdown_rx.clone());

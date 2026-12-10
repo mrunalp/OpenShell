@@ -43,7 +43,13 @@ impl openshell_core::proto::supervisor_host::v1::supervisor_host_server::Supervi
         };
         let (_, stream) = self
             .0
-            .attach(identity, request.into_inner(), |_, _| None)
+            .attach_with_app_endpoint(
+                identity,
+                request.into_inner(),
+                |_, _| None,
+                |_| async { Ok(None) },
+                |_| async { Ok(None) },
+            )
             .await?;
         Ok(tonic::Response::new(stream))
     }

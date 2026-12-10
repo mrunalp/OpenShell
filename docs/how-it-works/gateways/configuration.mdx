@@ -2566,12 +2566,23 @@ On Kubernetes, provide a TLS Secret with `tls.crt` and `tls.key` matching
 `*.services.example.com` in each supervisor namespace, and allow your ingress
 clients to reach the app port through NetworkPolicy. The driver mounts the Secret
 only in supervisor containers. Restart supervisors after changing certificates.
-Dedicated and shared supervisors expose the app listener directly on their Pod
-IPs. Route application traffic to the supervisor owning the sandbox, using the
+Service discovery is experimental and supports only shared supervisors
+(`supervisor_topology = "gateway"`).
+Each supervisor registers its app listener once per host process; later service
+installation reports use the gateway's assignment and attachment records without
+looking up each Kubernetes Sandbox resource. The listener is exposed directly
+on the supervisor's Pod IP. Route application traffic to the owning supervisor using the
 configured app port. The driver creates no Kubernetes Service for application
 traffic; ingress integrations manage any routing resources they need.
 Existing supervisor processes retain their startup listener configuration until
 restarted.
+If listener registration fails, the supervisor can still manage sandboxes. The
+gateway retries registration while the host is connected; application discovery
+waits for a verified listener endpoint.
+
+When upgrading from per-sandbox endpoint resolution to supervisor endpoint
+registration, recreate existing sandboxes. Restarting gateways or supervisors
+does not migrate existing sandbox assignments.
 
 Expose services with the existing commands. For direct listener testing, an
 unnamed service on sandbox `demo` in workspace `default` uses SNI and Host
@@ -2603,8 +2614,10 @@ The discovery API supplies accepted supervisor endpoints. Configure `base_url`
 to publish the application origin; otherwise CLI URLs retain the gateway path.
 
 Enabled supervisors report installed service routes on change and reconnect, and
-retry until acknowledged. The gateway checks declarations and ownership and
-resolves the endpoint through the compute driver. Acknowledged routes have no
+retry until acknowledged. The gateway checks declarations, ownership, and
+attachment evidence, then uses the supervisor's registered app endpoint. The
+compute driver validates that endpoint during supervisor host registration,
+rather than for each service installation report. Acknowledged routes have no
 serving-lease deadline. Reports do not establish application health or external
 ingress readiness, and require no additional reporting port or credentials.
 

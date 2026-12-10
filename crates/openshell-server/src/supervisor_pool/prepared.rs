@@ -1405,9 +1405,18 @@ impl SupervisorPool {
         }
         // Keep staged material on failure: even an ambiguous database outcome
         // is safe. Collection fences the staging row before deleting its secret.
+        if let Some(binding) = app_assignment::publish(&self.store, &payload)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            writes.push(binding);
+        }
         let results = match self.store.write_atomically(&writes).await {
             Ok(results) => results,
-            Err(error @ PersistenceError::Conflict { .. }) if retries > 0 => {
+            Err(
+                error @ (PersistenceError::Conflict { .. }
+                | PersistenceError::UniqueViolation { .. }),
+            ) if retries > 0 => {
                 // A concurrent reconciliation can refresh the owner or publish
                 // this same claim. Reload all fences before retrying, unless
                 // collection has already fenced this activation's material.
@@ -1511,6 +1520,12 @@ impl SupervisorPool {
         mut writes: Vec<AtomicWrite>,
     ) -> Result<bool, String> {
         let candidate = Uuid::new_v4().to_string();
+        if let Some(binding) = app_assignment::withdraw(&self.store, &record.payload)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            writes.push(binding);
+        }
         let id = assignment_object_id(&record.payload.route, &record.payload.writer);
         writes.push(AtomicWrite::Delete {
             object_type: ASSIGNMENT_OBJECT_TYPE.into(),

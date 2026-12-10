@@ -94,13 +94,23 @@ identifies the service being exposed.
 
 `compute_driver.proto` is the internal gateway/driver contract. Ordinary
 `GetSandbox` observation does not resolve application routing endpoints.
-The optional `ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint` service
-returns the current trusted supervisor listener
-and its runtime/ownership binding for advertisement validation. Drivers without
-support return `UNIMPLEMENTED`; a successful response with no endpoint means no
-safe endpoint is currently available. Neither result authorizes publication.
-The gateway owns installation validation and the public discovery API.
-The baseline `ComputeDriver` service and generated server trait stay unchanged.
+The optional `ComputeDriverAppEndpoints.ResolveSupervisorAppEndpoint` RPC accepts
+a shared supervisor member ID and runtime address, and returns those coordinates
+with a trusted application listener's host and port. The runtime address locates
+the host for driver validation; it is not the ingress listener. Drivers without
+support return `UNIMPLEMENTED`; an absent endpoint prevents application
+publication while the host remains attached for sandbox assignments.
+
+The gateway retries this RPC for the authenticated host session, persists the
+listener binding with the host process, and reuses it across reconnects while
+the member retains assignments. The authenticated sandbox identity and runtime
+generation select a durable gateway assignment lookup. Installation reports
+carry only their installed configuration; the gateway supplies the assignment
+and validates ownership, declarations, and observed attachment. Neither sandbox
+identity nor ownership evidence comes from the endpoint RPC. Replacement processes register again.
+This experimental internal contract is version-locked with the gateway and
+driver. The baseline `ComputeDriver` service and the public discovery API retain
+their existing shape.
 
 ## Supervisor host protocol
 

@@ -741,13 +741,9 @@ impl openshell_core::proto::compute::v1::compute_driver_app_endpoints_server::Co
     async fn resolve_supervisor_app_endpoint(
         &self,
         request: Request<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointRequest>,
-    ) -> Result<
-        Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>,
-        Status,
-    > {
+    ) -> Result<Response<openshell_core::proto::compute::v1::ResolveSupervisorAppEndpointResponse>, Status> {
         self.record_traceparent(request.metadata());
-        Err(Status::unimplemented(
-            "supervisor application endpoint resolution is not supported",
-        ))
+        Err(Status::unimplemented("host endpoint resolution unsupported"))
     }
+
 }
