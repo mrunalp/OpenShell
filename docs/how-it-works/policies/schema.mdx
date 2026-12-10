@@ -341,6 +341,22 @@ For GraphQL over WebSocket, use `protocol: websocket` with a `GET` rule for the
 upgrade and GraphQL rules for operations. Do not mix WebSocket and GraphQL
 matcher fields in one rule.
 
+Use the exact names `query`, `operationName`, `extensions`, `id`, `documentId`,
+and `queryId` in HTTP and WebSocket operations. The WebSocket wrapper uses
+`type`, `id`, and `payload`. A nonempty GET `extensions` parameter must contain
+one JSON value. Apollo APQ uses `extensions.persistedQuery.sha256Hash`.
+
+OpenShell denies repeated protocol fields and case aliases, including in audit
+mode. A second `extensions` key in one object or a lone `Query` field causes a
+denial. OpenShell rejects ASCII case variants in GET parameter names and also
+rejects Unicode aliases such as `extenſions` (long s) in JSON. Keys inside
+`variables` and WebSocket control payloads may use any casing.
+
+For a saved document, send one nonempty string in `id`, `documentId`, or
+`queryId`. Combining it with another identifier, a document, or
+`extensions.persistedQuery` is denied even in audit mode. Apollo APQ clients
+can send the document and hash together to register a query.
+
 ### MCP Rules
 
 | Field | Type | Required | Description |
@@ -386,6 +402,10 @@ but the request's revision does not, such as `server/discover` under
 `2025-11-25`. A request that fails these checks returns `400` with the error
 `invalid_mcp_request`, even on an endpoint that uses `enforcement: audit`. These
 type checks are not complete JSON Schema validation.
+
+Use the exact spelling of inspected MCP fields such as `method` and
+`params.name`. Aliases are rejected even in audit mode. Application fields,
+including keys in tool `arguments`, may use any casing.
 
 #### Allow Core MCP Methods
 
@@ -504,7 +524,10 @@ and `Mcp-Name` to match the new body.
 
 An extension notification needs `MCP-Protocol-Version: 2026-07-28` and an allow
 rule that names its `method` exactly, such as `method: vendor/notice`. It does
-not need `params._meta`, `Mcp-Method`, or `Mcp-Name`.
+not need `params._meta`, `Mcp-Method`, or `Mcp-Name`. Application metadata on an
+extension notification may use its own field names. If the notification declares a
+protocol version, `_meta` and `io.modelcontextprotocol/protocolVersion` must be
+unambiguous and the declared version must match the selected revision.
 
 OpenShell forwards `Mcp-Param-*` headers without comparing them with tool
 arguments.
@@ -516,7 +539,10 @@ arguments.
 | `method` | string | Yes | Exact method name, or `*` for all methods. Other globs are rejected. |
 
 Parameters are not matched. One denied call denies an entire batched request.
-OpenShell rejects a body that repeats a key within any JSON object.
+OpenShell rejects a body that repeats a key within any JSON object. It also
+rejects noncanonical aliases of the envelope field names `jsonrpc`, `id`,
+`method`, `params`, `result`, and `error`, such as `Method`, even on an endpoint
+that uses `enforcement: audit`.
 
 ```yaml showLineNumbers={false}
 rules:

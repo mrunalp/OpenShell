@@ -12,6 +12,7 @@ pub(crate) mod correlation;
 pub(crate) mod credential_preparation;
 pub mod graphql;
 pub(crate) mod http;
+mod json_keys;
 pub mod jsonrpc;
 pub(crate) mod mcp;
 pub(crate) mod middleware;

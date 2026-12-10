@@ -18560,6 +18560,52 @@ network_policies:
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn forward_graphql_get_alias_is_denied_before_the_destination_check() {
+        // Loopback is always blocked by the destination check, which runs after L7.
+        // Its distinct denial stage proves whether the request passed inspection.
+        for enforcement in ["enforce", "audit"] {
+            let endpoint = format!(
+                r#"      - host: "127.0.0.1"
+        port: 80
+        path: /graphql
+        protocol: graphql
+        enforcement: {enforcement}
+        rules:
+          - allow:
+              operation_type: query
+              fields: [viewer]
+"#
+            );
+            for (query, expected_stage, alias) in [
+                ("query=%7Bviewer%7D&vendor=one&Vendor=two", "ssrf", false),
+                (
+                    "%51uery=%7Badmin%7D&query=%7Bviewer%7D",
+                    "forward-l7-deny",
+                    true,
+                ),
+                (
+                    "query=%7Badmin%7D",
+                    if enforcement == "audit" {
+                        "ssrf"
+                    } else {
+                        "forward-l7-deny"
+                    },
+                    false,
+                ),
+            ] {
+                let target = format!("http://127.0.0.1/graphql?{query}");
+                let (response, stages) =
+                    Box::pin(drive_forward_through_handler(&endpoint, &target)).await;
+                assert_eq!(stages, [expected_stage], "{enforcement} {target}");
+                let response = std::str::from_utf8(&response).unwrap();
+                assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+                assert_eq!(response.contains("noncanonical alias"), alias, "{response}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn forward_handler_preserves_ssrf_response_and_denial_stage() {
         if !cfg!(target_os = "linux") {
