@@ -472,7 +472,7 @@ resolve_latest_prerelease_tag() {
     done
   done
 
-  error "no unexpired prerelease artifacts found"
+  error "no unexpired prerelease artifacts found; new prereleases no longer publish deb or rpm packages, so earlier candidates expire after 90 days"
 }
 
 is_prerelease_tag() {
@@ -518,7 +518,7 @@ prepare_prerelease_assets() {
     error "failed to find prerelease artifact ${_artifact_name}"
   }
   if [ -z "$_run_id" ] || [ "$_run_id" = "null" ] || ! printf '%s\n' "$_run_id" | grep -Eq '^[0-9]+$'; then
-    error "no unexpired prerelease artifact found for ${RELEASE_TAG} on this platform"
+    error "no unexpired prerelease artifact found for ${RELEASE_TAG} on this platform; prereleases no longer publish deb or rpm packages, so use a release that does"
   fi
 
   RELEASE_ASSET_DIR="${_destination}/release"
@@ -1190,7 +1190,7 @@ install_linux_deb() {
 
   _deb_file="$(find_deb_asset "${_tmpdir}/${CHECKSUMS_NAME}" "$_arch")"
   if [ -z "$_deb_file" ]; then
-    error "no Debian package found for architecture: ${_arch}"
+    error "${RELEASE_TAG} publishes no Debian package for ${_arch}; deb and rpm packages are no longer published, so set OPENSHELL_VERSION to an earlier release that has them"
   fi
 
   _deb_path="${_tmpdir}/${_deb_file}"
@@ -1228,17 +1228,17 @@ install_linux_rpm() {
 
   _rpm_file="$(find_rpm_asset "${_tmpdir}/${CHECKSUMS_NAME}" "$_arch" openshell)"
   if [ -z "$_rpm_file" ]; then
-    error "no openshell RPM package found for architecture: ${_arch}"
+    error "${RELEASE_TAG} publishes no openshell RPM package for ${_arch}; deb and rpm packages are no longer published, so set OPENSHELL_VERSION to an earlier release that has them"
   fi
 
   _gateway_rpm_file="$(find_rpm_asset "${_tmpdir}/${CHECKSUMS_NAME}" "$_arch" openshell-gateway)"
   if [ -z "$_gateway_rpm_file" ]; then
-    error "no openshell-gateway RPM package found for architecture: ${_arch}"
+    error "${RELEASE_TAG} publishes no openshell-gateway RPM package for ${_arch}; deb and rpm packages are no longer published, so set OPENSHELL_VERSION to an earlier release that has them"
   fi
 
   _prover_rpm_file="$(find_rpm_asset "${_tmpdir}/${CHECKSUMS_NAME}" "$_arch" openshell-prover)"
   if [ -z "$_prover_rpm_file" ]; then
-    error "no openshell-prover RPM package found for architecture: ${_arch}"
+    error "${RELEASE_TAG} publishes no openshell-prover RPM package for ${_arch}; deb and rpm packages are no longer published, so set OPENSHELL_VERSION to an earlier release that has them"
   fi
 
   info "selected ${_rpm_file}, ${_gateway_rpm_file}, and ${_prover_rpm_file}"

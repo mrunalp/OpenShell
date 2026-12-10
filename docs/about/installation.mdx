@@ -18,7 +18,7 @@ On Linux or macOS, install the CLI, policy prover, and a local gateway with one 
 curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | sh
 ```
 
-The script picks a package for your platform and starts the gateway. Confirm the CLI can reach it:
+The script picks a package for your platform and starts the gateway. OpenShell no longer publishes Debian and RPM packages for new releases. On Linux, the installer exits with an error when the selected release has none; set `OPENSHELL_VERSION` to an earlier release that does. Confirm the CLI can reach it:
 
 ```shell
 openshell status
@@ -38,7 +38,7 @@ curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install
   OPENSHELL_VERSION=pre sh
 ```
 
-The installer checks prerelease tags from newest to oldest, selects an unexpired published package for the current platform, and downloads only that artifact. The selected candidate may still be qualifying or may have failed qualification. Installed packages keep the candidate's exact version, such as `0.1.0-pre.3`. Prerelease tags do not create entries on the GitHub Releases page. On Linux, explicit release tags use Debian or RPM packages, as do prereleases by default. Set `OPENSHELL_INSTALL_METHOD=snap` with `OPENSHELL_VERSION=pre` to track the newest published prerelease snap in `latest/beta`. Beta publication runs alongside qualification, so the channel may contain a candidate that later fails qualification.
+The installer checks prerelease tags from newest to oldest, selects an unexpired published package for the current platform, and downloads only that artifact. The selected candidate may still be qualifying or may have failed qualification. Installed packages keep the candidate's exact version, such as `0.1.0-pre.3`. Prerelease tags do not create entries on the GitHub Releases page. New prereleases publish no Debian or RPM packages, so on Linux `pre` selects the newest candidate whose retained packages have not expired, and an exact new tag fails. Set `OPENSHELL_INSTALL_METHOD=snap` with `OPENSHELL_VERSION=pre` to track the newest published prerelease snap in `latest/beta`. Beta publication runs alongside qualification, so the channel may contain a candidate that later fails qualification.
 
 The rolling [`dev` release](https://github.com/ai-openshell/openshell/releases/tag/dev) does not require GitHub authentication:
 
@@ -46,6 +46,8 @@ The rolling [`dev` release](https://github.com/ai-openshell/openshell/releases/t
 curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | \
   OPENSHELL_VERSION=dev sh
 ```
+
+The `dev` release no longer includes Debian or RPM packages, so this command exits with an error on Linux hosts that use them. Use the Helm chart or the tarball binaries on the release page instead.
 
 For Kubernetes, select the corresponding Helm chart version. Helm chart versions omit the leading `v` from release tags:
 

@@ -54,144 +54,6 @@ jobs:
             fi
           done
 
-  ubuntu-deb:
-    name: Ubuntu DEB
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Remove snapd
-        run: |
-          set -euo pipefail
-          snaps=$(snap list 2>/dev/null | awk 'NR > 1 { print $1 }')
-          if [ -n "$snaps" ]; then
-            sudo snap remove $snaps
-          fi
-          sudo apt-get -y --purge remove snapd
-          ! command -v snap >/dev/null 2>&1
-
-      - name: Ensure Docker
-        run: |
-          if ! command -v docker >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y docker.io
-          fi
-          sudo systemctl start docker || sudo service docker start
-          mkdir -p "${HOME}/.config/openshell"
-          printf 'OPENSHELL_COMPUTE_DRIVER=docker\nOPENSHELL_TELEMETRY_ENABLED=%s\n' \
-            "$OPENSHELL_TELEMETRY_ENABLED" > "${HOME}/.config/openshell/gateway.env"
-          docker info
-
-      - name: Install and check status
-        run: |
-          set -euo pipefail
-          curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/${INSTALL_SHA}/install.sh | sh
-          openshell status
-          sandbox="rc-${GITHUB_RUN_ID}"
-          openshell sandbox create --name "$sandbox" --detach
-          openshell sandbox exec --name "$sandbox" --no-tty -- true
-          openshell sandbox delete "$sandbox"
-
-  fedora:
-    name: Fedora RPM
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      FEDORA_CANARY_CONTAINER: openshell-fedora-canary-${{ github.run_id }}-${{ github.run_attempt }}
-    steps:
-      - name: Start Fedora systemd container and root user manager
-        run: |
-          set -euo pipefail
-
-          docker run --detach \
-            --name "${FEDORA_CANARY_CONTAINER}" \
-            --privileged \
-            --cgroupns=host \
-            --tmpfs /run \
-            --tmpfs /tmp \
-            --volume /sys/fs/cgroup:/sys/fs/cgroup:rw \
-            fedora:latest \
-            bash -lc 'dnf install -y curl dbus-daemon podman systemd && exec /usr/sbin/init'
-
-          for _ in $(seq 1 120); do
-            if docker exec "${FEDORA_CANARY_CONTAINER}" systemctl list-units --no-pager >/dev/null 2>&1; then
-              break
-            fi
-            if [ "$(docker inspect -f '{{.State.Running}}' "${FEDORA_CANARY_CONTAINER}")" != "true" ]; then
-              echo "::error::Fedora systemd container exited before systemd became reachable"
-              docker logs "${FEDORA_CANARY_CONTAINER}" >&2 || true
-              exit 1
-            fi
-            sleep 1
-          done
-
-          if ! docker exec "${FEDORA_CANARY_CONTAINER}" systemctl list-units --no-pager >/dev/null 2>&1; then
-            echo "::error::Fedora systemd container did not become reachable within 120s"
-            docker logs "${FEDORA_CANARY_CONTAINER}" >&2 || true
-            exit 1
-          fi
-
-          docker exec --interactive "${FEDORA_CANARY_CONTAINER}" env \
-            HOME=/root \
-            XDG_RUNTIME_DIR=/run/user/0 \
-            DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
-            bash -s <<'EOF'
-          set -euo pipefail
-          # install.sh manages the RPM gateway as a systemd user unit. This
-          # container is booted with systemd as PID 1, but it still has no
-          # login session. Start root's user manager explicitly so the
-          # installer can test service restart and gateway registration
-          # instead of its "restart later" fallback.
-          mkdir -p "${XDG_RUNTIME_DIR}"
-          chmod 700 "${XDG_RUNTIME_DIR}"
-          systemctl start user-runtime-dir@0.service || true
-          systemctl start user@0.service
-
-          for _ in $(seq 1 30); do
-            if systemctl --user daemon-reload; then
-              break
-            fi
-            sleep 1
-          done
-          if ! systemctl --user daemon-reload; then
-            systemctl status user@0.service --no-pager >&2 || true
-            journalctl -u user@0.service --no-pager -n 80 >&2 || true
-            systemctl --user status --no-pager >&2 || true
-            exit 1
-          fi
-          EOF
-
-      - name: Install and check status
-        run: |
-          set -euo pipefail
-
-          docker exec --interactive "${FEDORA_CANARY_CONTAINER}" env \
-            HOME=/root \
-            XDG_RUNTIME_DIR=/run/user/0 \
-            DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus \
-            OPENSHELL_VERSION="$OPENSHELL_VERSION" \
-            OPENSHELL_TELEMETRY_ENABLED="$OPENSHELL_TELEMETRY_ENABLED" \
-            CANARY_SANDBOX="rc-${GITHUB_RUN_ID}" \
-            INSTALL_SH_URL="https://raw.githubusercontent.com/ai-openshell/openshell/${INSTALL_SHA}/install.sh" \
-            bash -s <<'EOF'
-          set -euo pipefail
-          mkdir -p "${HOME}/.config/openshell"
-          printf 'OPENSHELL_COMPUTE_DRIVER=podman\nOPENSHELL_TELEMETRY_ENABLED=%s\n' \
-            "$OPENSHELL_TELEMETRY_ENABLED" > "${HOME}/.config/openshell/gateway.env"
-          podman info
-          curl -LsSf "${INSTALL_SH_URL}" | sh
-          openshell status
-          openshell sandbox create --name "$CANARY_SANDBOX" --detach
-          openshell sandbox exec --name "$CANARY_SANDBOX" --no-tty -- true
-          openshell sandbox delete "$CANARY_SANDBOX"
-          EOF
-
-      - name: Stop Fedora systemd container
-        if: always()
-        run: |
-          docker rm -f "${FEDORA_CANARY_CONTAINER}" >/dev/null 2>&1 || true
-
   ubuntu-snap-system-docker:
     name: Ubuntu snap with system Docker
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
@@ -462,7 +324,12 @@ jobs:
           set -euo pipefail
           mkdir -p "${HOME}/.config/openshell"
           printf 'OPENSHELL_COMPUTE_DRIVER=docker\n' > "${HOME}/.config/openshell/gateway.env"
-          curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/${INSTALL_SHA}/install.sh | sh
+          # The dev release no longer carries native packages; install the CLI tarball.
+          curl -fLsS -o openshell.tar.gz \
+            "https://github.com/ai-openshell/openshell/releases/download/dev/openshell-x86_64-unknown-linux-musl.tar.gz"
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf openshell.tar.gz -C "${HOME}/.local/bin" openshell
+          echo "${HOME}/.local/bin" >> "$GITHUB_PATH"
 
       - name: Register kind gateway and check status
         run: |
