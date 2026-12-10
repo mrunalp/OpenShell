@@ -29,6 +29,8 @@ async fn generation(name: &str) -> shared_supervisor::Generation {
             .as_str()
             .unwrap()
             .to_string(),
+        workload_node: None,
+        member: None,
     }
 }
 

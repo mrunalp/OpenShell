@@ -20,6 +20,8 @@ pub const TEST_HOST: &str = "host.openshell.internal";
 pub const SUPERVISOR_COMPONENT: &str = "app.kubernetes.io/component=supervisor";
 const INSTANCE_ROUTE_ANNOTATION: &str = "openshell.ai/sandbox-runtime-supervisor-session";
 const GENERATION_ANNOTATION: &str = "openshell.ai/sandbox-runtime-generation";
+const TOPOLOGY_ANNOTATION: &str = "openshell.ai/sandbox-runtime-supervisor-topology";
+const NODE_ANNOTATION: &str = "openshell.ai/sandbox-runtime-node";
 /// The workload's main process: it records its PID once and a counter that
 /// lives only in its memory every second. A restarted process would start
 /// counting from one again.
@@ -42,7 +44,7 @@ const RELEASES: [&str; 3] = [
 ];
 /// What a supervisor logs when the gateway accepts its stream, and when any
 /// stream ends; the later of the two says whether it is attached now.
-const ATTACHED: &str = "gateway accepted the supervisor host";
+pub const ATTACHED: &str = "gateway accepted the supervisor host";
 const DETACHED: &str = "gateway assignment stream lost";
 /// Bound on a supervisor attaching to the gateway. A Pod is TCP-ready before
 /// it can authenticate: on a fresh install the gateway writes the supervisor
@@ -350,6 +352,10 @@ pub struct Generation {
     pub route: String,
     pub runtime: String,
     pub workload_pod_uid: String,
+    /// Node the workload Pod is scheduled to.
+    pub workload_node: Option<String>,
+    /// Pool member the generation is pinned to (node topology only).
+    pub member: Option<String>,
 }
 
 pub async fn generation(name: &str) -> Generation {
@@ -397,6 +403,10 @@ pub async fn generation(name: &str) -> Generation {
             .as_str()
             .expect("workload Pod UID")
             .to_string(),
+        workload_node: workload["spec"]["nodeName"].as_str().map(str::to_string),
+        member: (annotations[TOPOLOGY_ANNOTATION] == "node")
+            .then(|| annotations[NODE_ANNOTATION].as_str().map(str::to_string))
+            .flatten(),
     }
 }
 
@@ -488,53 +498,42 @@ pub fn is_takeover(line: &str, route: &str, from: &str, cause: &str) -> bool {
 /// each running member logged about it last.
 pub async fn owner_of(route: &str) -> Option<String> {
     for pod in supervisor_pods().await {
-        let Ok(Ok(logs)) = tokio::time::timeout(
-            Duration::from_secs(30),
-            kubectl_command()
-                .args([
-                    "-n",
-                    &release_namespace(),
-                    "logs",
-                    &pod,
-                    "-c",
-                    SUPERVISOR_CONTAINER,
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .output(),
-        )
-        .await
+        let Ok(Some(logs)) =
+            tokio::time::timeout(Duration::from_secs(30), supervisor_logs(&pod)).await
         else {
             continue;
         };
-        if supervises(&String::from_utf8_lossy(&logs.stdout), route) {
+        if supervises(&logs, route) {
             return Some(pod);
         }
     }
     None
 }
 
+/// The logs of `pod`'s supervisor container.
+pub async fn supervisor_logs(pod: &str) -> Option<String> {
+    let output = kubectl_command()
+        .args([
+            "-n",
+            &release_namespace(),
+            "logs",
+            pod,
+            "-c",
+            SUPERVISOR_CONTAINER,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// The latest attach or detach line `pod`'s supervisor logged, if any.
 async fn attachment(pod: &str) -> Option<String> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        kubectl_command()
-            .args([
-                "-n",
-                &release_namespace(),
-                "logs",
-                pod,
-                "-c",
-                SUPERVISOR_CONTAINER,
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    String::from_utf8_lossy(&output.stdout)
+    tokio::time::timeout(Duration::from_secs(30), supervisor_logs(pod))
+        .await
+        .ok()??
         .lines()
         .rev()
         .find(|line| line.contains(ATTACHED) || line.contains(DETACHED))

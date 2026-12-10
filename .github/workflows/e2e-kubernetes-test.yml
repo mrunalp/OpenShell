@@ -92,6 +92,11 @@ on:
         required: false
         type: boolean
         default: false
+      worker-nodes:
+        description: "kind worker nodes beside the control plane"
+        required: false
+        type: number
+        default: 0
       listener-topology:
         required: false
         type: string
@@ -158,6 +163,7 @@ jobs:
           registry-password: ${{ secrets.GITHUB_TOKEN }}
           mise-version: ${{ inputs.mise-version }}
           enforce-network-policy: ${{ inputs.enforce-network-policy }}
+          worker-nodes: ${{ inputs.worker-nodes }}
 
       - name: Preload listener workload and client fixture
         if: inputs.e2e-task == 'e2e:kubernetes:app-listener'

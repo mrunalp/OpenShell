@@ -220,10 +220,13 @@ where
 #[serde(rename_all = "snake_case")]
 pub enum SupervisorTopology {
     Gateway,
+    /// One shared supervisor per node, serving the sandboxes whose workload
+    /// Pods run on that node.
+    Node,
     Workspace,
 }
 
-/// The supervisor Helm deploys for the gateway topology.
+/// The supervisor Helm deploys for the gateway or node topology.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedSupervisorConfig {
@@ -236,6 +239,16 @@ pub struct SharedSupervisorConfig {
     /// gateway-minted supervisor token (key `token`); the supervisor Pod
     /// mounts it and presents the token on its assignment stream.
     pub token_secret_name: String,
+    /// `ServiceAccount` in `service_namespace` the supervisor Pods run as; a
+    /// pod-bound token for it accompanies the supervisor token. Unset, the
+    /// gateway topology accepts the supervisor token alone and refuses a
+    /// pod-bound token it cannot verify.
+    #[serde(default)]
+    pub service_account_name: Option<String>,
+    /// Refuse a supervisor token without the pod-bound token. A present
+    /// token is verified either way.
+    #[serde(default)]
+    pub require_identity_token: bool,
 }
 
 impl SharedSupervisorConfig {
@@ -250,6 +263,15 @@ impl SharedSupervisorConfig {
         }
         if !is_dns_subdomain(&self.token_secret_name) {
             return Err("shared_supervisor token_secret_name must be a DNS subdomain name".into());
+        }
+        if self
+            .service_account_name
+            .as_deref()
+            .is_some_and(|name| !is_dns_subdomain(name))
+        {
+            return Err(
+                "shared_supervisor service_account_name must be a DNS subdomain name".into(),
+            );
         }
         Ok(())
     }
@@ -693,18 +715,33 @@ impl KubernetesComputeConfig {
         match self.supervisor_topology {
             None => {
                 if self.shared_supervisor.is_some() {
-                    return Err("shared_supervisor requires supervisor_topology=gateway".into());
+                    return Err(
+                        "shared_supervisor requires supervisor_topology=gateway or node".into(),
+                    );
                 }
                 Ok(())
             }
             Some(SupervisorTopology::Workspace) => {
                 Err("supervisor_topology=workspace is not implemented".into())
             }
-            Some(SupervisorTopology::Gateway) => {
+            Some(topology @ (SupervisorTopology::Gateway | SupervisorTopology::Node)) => {
+                let topology_name = if topology == SupervisorTopology::Node {
+                    "node"
+                } else {
+                    "gateway"
+                };
                 let shared = self.shared_supervisor.as_ref().ok_or_else(|| {
-                    "supervisor_topology=gateway requires shared_supervisor".to_string()
+                    format!("supervisor_topology={topology_name} requires shared_supervisor")
                 })?;
                 shared.validate()?;
+                if shared.service_account_name.is_none() {
+                    if topology == SupervisorTopology::Node {
+                        return Err("supervisor_topology=node requires shared_supervisor.service_account_name; the pod-bound token for it proves each supervisor's node".into());
+                    }
+                    if shared.require_identity_token {
+                        return Err("shared_supervisor.require_identity_token requires shared_supervisor.service_account_name".into());
+                    }
+                }
                 if self.sandbox_runtime.app_listener.common.enabled
                     && self.sandbox_runtime.app_listener.common.port == shared.runtime_port
                 {
@@ -714,10 +751,9 @@ impl KubernetesComputeConfig {
                     || self.proxy_auth_secret_name.is_some()
                     || self.proxy_ca_bundle.is_some()
                 {
-                    return Err(
-                        "supervisor_topology=gateway does not support upstream proxy settings"
-                            .into(),
-                    );
+                    return Err(format!(
+                        "supervisor_topology={topology_name} does not support upstream proxy settings"
+                    ));
                 }
                 Ok(())
             }
@@ -1318,6 +1354,8 @@ mod tests {
             service_namespace: "openshell".to_string(),
             runtime_port: 8443,
             token_secret_name: "openshell-supervisor-token".to_string(),
+            service_account_name: Some("openshell-supervisor".to_string()),
+            require_identity_token: false,
         };
         let gateway = |shared: Option<SharedSupervisorConfig>| KubernetesComputeConfig {
             supervisor_topology: Some(SupervisorTopology::Gateway),
@@ -1349,6 +1387,10 @@ mod tests {
                 token_secret_name: "Not_A_Secret_Name".to_string(),
                 ..shared()
             },
+            SharedSupervisorConfig {
+                service_account_name: Some("Not_A_Name".to_string()),
+                ..shared()
+            },
         ] {
             assert!(
                 gateway(Some(invalid))
@@ -1372,6 +1414,48 @@ mod tests {
             ..KubernetesComputeConfig::default()
         };
         assert!(workspace.validate_supervisor_topology().is_err());
+    }
+
+    #[test]
+    fn shared_supervisor_account_is_required_only_to_verify_pod_identity() {
+        let legacy: KubernetesComputeConfig = toml::from_str(
+            r#"
+            supervisor_topology = "gateway"
+
+            [shared_supervisor]
+            service_name = "openshell-supervisor"
+            service_namespace = "openshell"
+            runtime_port = 5500
+            token_secret_name = "openshell-supervisor-token"
+            "#,
+        )
+        .expect("a shared_supervisor table without the account parses");
+        let shared = legacy.shared_supervisor.clone().unwrap();
+        assert_eq!(shared.service_account_name, None);
+        assert!(legacy.validate_supervisor_topology().is_ok());
+
+        let node = KubernetesComputeConfig {
+            supervisor_topology: Some(SupervisorTopology::Node),
+            ..legacy.clone()
+        };
+        assert!(
+            node.validate_supervisor_topology()
+                .unwrap_err()
+                .contains("service_account_name")
+        );
+        let enforced = KubernetesComputeConfig {
+            shared_supervisor: Some(SharedSupervisorConfig {
+                require_identity_token: true,
+                ..shared
+            }),
+            ..legacy
+        };
+        assert!(
+            enforced
+                .validate_supervisor_topology()
+                .unwrap_err()
+                .contains("service_account_name")
+        );
     }
 
     #[test]

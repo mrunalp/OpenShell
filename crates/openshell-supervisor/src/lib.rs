@@ -1034,8 +1034,8 @@ pub struct SandboxInstanceControls {
     /// Completes when the owner asks the instance to stop its workload. It is
     /// first polled once the workload has started.
     pub shutdown: Pin<Box<dyn Future<Output = ()> + Send>>,
-    /// True when `shutdown` also ends this process, so its boundary may be
-    /// stopping too and a lost connection is not worth recovering.
+    /// True when `shutdown` also ends this process, so the whole stop must
+    /// finish within the process shutdown deadline.
     pub shutdown_ends_process: bool,
     /// Requests to suspend only this instance. A failed suspension can be
     /// retried by sending another request. Closing the stream disables it.
@@ -1850,9 +1850,11 @@ pub async fn run_sandbox_instance(
                     ));
                 }
                 () = &mut shutdown_requested => {
+                    // A workload that is already gone must not hold the stop
+                    // until a reconnect to it times out.
+                    running.begin_stop();
                     if shutdown_ends_process {
                         shutdown_deadline = Some(tokio::time::Instant::now() + SHUTDOWN_TIMEOUT);
-                        running.begin_stop();
                     }
                     let wait = async {
                         let _ = agent

@@ -1200,9 +1200,11 @@ pub fn build_authenticator_chain(state: &ServerState) -> Option<AuthenticatorCha
         authenticators.push(driver);
     }
     if let Some(authority) = state.sandbox_session_jwt_authority.clone() {
-        authenticators.push(Arc::new(
-            crate::auth::supervisor_token::SupervisorTokenAuthenticator::new(authority.clone()),
-        ));
+        authenticators.push(state.supervisor_authenticator.clone().unwrap_or_else(|| {
+            Arc::new(
+                crate::auth::supervisor_token::SupervisorTokenAuthenticator::new(authority.clone()),
+            )
+        }));
         authenticators.push(Arc::new(
             crate::auth::sandbox_jwt::SandboxSessionJwtAuthenticator::new(
                 authority,
@@ -3995,6 +3997,7 @@ mod tests {
                     subject: "openshell-supervisor:test".to_string(),
                     token_id: "token".to_string(),
                     expires_at: i64::MAX,
+                    node: None,
                 },
             });
             let supervisor_chain = || {

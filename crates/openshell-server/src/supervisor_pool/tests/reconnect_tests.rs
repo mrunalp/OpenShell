@@ -39,6 +39,7 @@ impl openshell_core::proto::supervisor_host::v1::supervisor_host_server::Supervi
             subject: "repro".into(),
             token_id: "repro".into(),
             expires_at: i64::MAX,
+            node: None,
         };
         let (_, stream) = self
             .0

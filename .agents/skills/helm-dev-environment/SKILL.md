@@ -148,6 +148,10 @@ shared process namespace. The sidecar sends SIGKILL to the supervisor as the
 same UID; it needs no host PID namespace, capabilities, or runtime socket.
 The default k3d/kind test continues to kill through the node container runtime.
 
+`mise run e2e:kubernetes:shared-supervisor-node` runs the
+`supervisor_topology: node` e2e (`ci/values-supervisor-node.yaml`) on a
+two-node k3d cluster.
+
 ### Shared supervisor high availability
 
 `mise run e2e:kubernetes:shared-supervisor-spiffe-node-local` validates direct

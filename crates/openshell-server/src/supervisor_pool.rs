@@ -194,6 +194,10 @@ struct MemberPayload {
     #[serde(default)]
     connected_at_ms: i64,
     gateway_replica: String,
+    /// The node the member's identity token proved, on whichever replica
+    /// serves its stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
 }
 
 /// A pool member whose record is live.
@@ -204,6 +208,8 @@ pub struct LiveMember {
     pub runtime_address: String,
     pub leaving: bool,
     pub gateway_replica: String,
+    /// The node the member's identity token proved.
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +311,9 @@ struct AssignmentPayload {
     /// Gateway CREATE owning this reservation, captured in the claim CAS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim_operation_id: Option<String>,
+    /// The pinned member, as [`PlacementRequest::member`] describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    member_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -691,7 +700,9 @@ fn ring_of(members: &[LiveMember]) -> GatewayRing {
 /// Only members with fewer than `max_instances` routes, or already charged
 /// for this one, are listed; the owner change itself re-checks room
 /// atomically. `charges` counts the routes each member is charged for and
-/// lists them.
+/// lists them. With `pinned`, only that member is listed, and only when its
+/// identity token proved it runs on that node.
+#[allow(clippy::too_many_arguments)]
 fn candidates<'a>(
     ring: &GatewayRing,
     members: &'a [LiveMember],
@@ -700,12 +711,15 @@ fn candidates<'a>(
     charges: &BTreeMap<String, BTreeSet<String>>,
     same: Option<&str>,
     max_instances: usize,
+    pinned: Option<&str>,
 ) -> Vec<&'a LiveMember> {
     use std::hash::{Hash as _, Hasher as _};
 
     let routes_of = |member: &LiveMember| charges.get(&member.member_id);
     let has_room = |member: &&LiveMember| {
-        !member.leaving
+        pinned.is_none_or(|pinned| {
+            member.member_id == pinned && member.node.as_deref() == Some(pinned)
+        }) && !member.leaving
             && routes_of(member)
                 .is_none_or(|routes| routes.contains(route) || routes.len() < max_instances)
     };
@@ -1198,6 +1212,7 @@ impl SupervisorPool {
             leaving: member.leaving,
             connected_at_ms: member.connected_at_ms,
             gateway_replica: self.replica_id.clone(),
+            node: member.node.clone(),
         };
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| PersistenceError::Encode(error.to_string()))?;
@@ -1354,6 +1369,7 @@ impl SupervisorPool {
                 runtime_address: payload.runtime_address,
                 leaving: payload.leaving,
                 gateway_replica: payload.gateway_replica,
+                node: payload.node,
             });
         }
         members.sort_by(|left, right| left.member_id.cmp(&right.member_id));
@@ -1758,6 +1774,7 @@ impl SupervisorPool {
     /// [`Self::remove_stale_candidates`]). A recording whose reservation is
     /// fenced or withdrawn first fails and deletes its own material; a
     /// failure to do so leaves the candidate for collection to retry.
+    #[cfg(test)]
     async fn record_assignment(
         &self,
         assignment: &SandboxInstanceAssignment,
@@ -1767,32 +1784,25 @@ impl SupervisorPool {
             .map(|recording| recording.record)
     }
 
-    /// Record a launched instance as [`RecordPhase::Admitting`], for its
-    /// launch to admit onto a member.
-    async fn record_admitting(
-        &self,
-        assignment: &SandboxInstanceAssignment,
-    ) -> Result<Recording, String> {
-        self.record_assignment_as(assignment, RecordPhase::Admitting)
-            .await
-    }
-
     /// [`Self::record_assignment`], publishing the record as `phase`
     /// ([`RecordPhase::Published`] or [`RecordPhase::Admitting`]). An
     /// admitting record keeps its material candidate, which this recording
     /// reports; a published one releases it.
+    #[cfg(test)]
     async fn record_assignment_as(
         &self,
         assignment: &SandboxInstanceAssignment,
         phase: RecordPhase,
     ) -> Result<Recording, String> {
-        self.record_assignment_scoped(assignment, phase, None).await
+        self.record_assignment_scoped(assignment, phase, None, None)
+            .await
     }
 
     async fn record_assignment_scoped(
         &self,
         assignment: &SandboxInstanceAssignment,
         phase: RecordPhase,
+        member: Option<&str>,
         preparation: Option<(&str, u64, &str)>,
     ) -> Result<Recording, String> {
         let read = |error: PersistenceError| format!("read supervisor pool instance: {error}");
@@ -1884,6 +1894,7 @@ impl SupervisorPool {
             claim_handle: Vec::new(),
             pool_id: preparation.map(|(_, _, pool_id)| pool_id.to_string()),
             claim_operation_id: None,
+            member_id: member.map(str::to_string),
         };
         let id = assignment_object_id(&payload.route, &payload.writer);
         let encode = |payload: &AssignmentPayload| {
@@ -2262,6 +2273,12 @@ impl SupervisorPool {
         preparation: Option<(&str, &str)>,
     ) -> Result<(), String> {
         let assignment = &request.assignment;
+        // A warm runtime is reserved before the scheduler picks its node.
+        if self.refuses_unpinned(request.member.as_deref()) {
+            return Err(
+                "supervisor_topology = \"node\" places only instances pinned to their node's supervisor; warm pools are not supported in this topology".into(),
+            );
+        }
         let members = self
             .live_members()
             .await
@@ -2288,6 +2305,7 @@ impl SupervisorPool {
             return Err("no shared supervisor replica is attached to the gateway".to_string());
         }
         let ring = ring_of(&members);
+        let pinned = request.member.as_deref();
         let max_instances = self.max_instances_per_member();
         let targets = candidates(
             &ring,
@@ -2301,24 +2319,26 @@ impl SupervisorPool {
             &charges,
             None,
             max_instances,
+            pinned,
         );
         let no_room = || {
+            if let Some(member) = pinned {
+                return openshell_supervisor_control::coordinator::pinned_member_refusal(member);
+            }
             warn!(max_instances, "every supervisor is at its sandbox limit");
             CAPACITY_REACHED.to_string()
         };
         if targets.is_empty() {
             return Err(no_room());
         }
-        let recording = if preparation.is_some() {
-            self.record_assignment_scoped(
+        let recording = self
+            .record_assignment_scoped(
                 assignment,
                 RecordPhase::Admitting,
+                pinned,
                 preparation.map(|(workspace, pool)| (workspace, request.auth_epoch, pool)),
             )
-            .await?
-        } else {
-            self.record_admitting(assignment).await?
-        };
+            .await?;
         if assignment.prepared
             && self.load_material(&recording.record.payload).await? != assignment.launch_material
         {
@@ -2363,7 +2383,7 @@ impl SupervisorPool {
             let Some(record) = self.give_up_admission(&recording, assignment).await else {
                 return Err(no_room());
             };
-            self.placed(assignment, record);
+            self.placed(assignment, record, pinned);
             return Ok(());
         };
         // Only the launch that recorded the instance holds its material; a
@@ -2373,7 +2393,7 @@ impl SupervisorPool {
             self.release_candidate(&assignment.route, candidate).await;
             lock(&self.materials).insert(assignment.route.clone(), assignment.clone());
         }
-        self.placed(assignment, record);
+        self.placed(assignment, record, pinned);
         Ok(())
     }
 
@@ -2456,7 +2476,12 @@ impl SupervisorPool {
     }
 
     /// Serve a newly placed owner at once.
-    fn placed(&self, assignment: &SandboxInstanceAssignment, record: OwnerRecord) {
+    fn placed(
+        &self,
+        assignment: &SandboxInstanceAssignment,
+        record: OwnerRecord,
+        pinned: Option<&str>,
+    ) {
         info!(
             sandbox_id = %assignment.sandbox_id,
             route = %assignment.route,
@@ -2474,6 +2499,7 @@ impl SupervisorPool {
                     auth_epoch: record.payload.auth_epoch,
                     supervisor_instance_id: None,
                     takeover: None,
+                    pinned_node: pinned.map(str::to_string),
                 },
             );
         }
@@ -2566,8 +2592,15 @@ impl SupervisorPool {
                     }
                     match failure {
                         Ok(Some(cause)) if takeovers_allowed => {
-                            self.take_over(record, cause, &ring, &members, &charges)
-                                .await
+                            self.take_over(
+                                record,
+                                cause,
+                                &ring,
+                                &members,
+                                &charges,
+                                instance.payload.member_id.as_deref(),
+                            )
+                            .await
                         }
                         Ok(_) => Ok(Reconciled::Unchanged),
                         Err(error) => Err(error),
@@ -2989,6 +3022,13 @@ impl SupervisorPool {
         if unowned_for.is_none_or(|elapsed| elapsed < self.unowned_grace) {
             return Ok(Reconciled::Unchanged);
         }
+        if self.refuses_unpinned(assignment.member_id.as_deref()) {
+            warn!(
+                route,
+                "refusing to place an instance without a node pin under supervisor_topology=node; restart the sandbox"
+            );
+            return Ok(Reconciled::Unchanged);
+        }
         let targets = candidates(
             ring,
             members,
@@ -2997,6 +3037,7 @@ impl SupervisorPool {
             charges,
             None,
             self.max_instances_per_member(),
+            assignment.member_id.as_deref(),
         );
         if targets.is_empty() {
             return Ok(Reconciled::Unchanged);
@@ -3067,12 +3108,21 @@ impl SupervisorPool {
                 runtime_address: payload.runtime_address,
                 leaving: payload.leaving,
                 gateway_replica: payload.gateway_replica,
+                node: payload.node,
             });
         Ok(takeover_cause(owner, member.as_ref()))
     }
 
+    /// Whether an unpinned instance (launched under the gateway topology)
+    /// must stay put. With members bound to nodes, it would reach another
+    /// node's supervisor with its launch material, so it waits until the
+    /// recovery timeout ends it.
+    fn refuses_unpinned(&self, member: Option<&str>) -> bool {
+        member.is_none() && self.controller.members_bound_to_nodes()
+    }
+
     /// Move an instance whose owner failed or left, for `cause`, to the
-    /// ring's choice.
+    /// ring's choice, or only to `pinned` when the instance is pinned.
     async fn take_over(
         &self,
         record: &OwnerRecord,
@@ -3080,7 +3130,15 @@ impl SupervisorPool {
         ring: &GatewayRing,
         members: &[LiveMember],
         charges: &BTreeMap<String, BTreeSet<String>>,
+        pinned: Option<&str>,
     ) -> Result<Reconciled, PersistenceError> {
+        if self.refuses_unpinned(pinned) {
+            warn!(
+                route = %record.payload.route,
+                "refusing to take over an instance without a node pin under supervisor_topology=node; restart the sandbox"
+            );
+            return Ok(Reconciled::Unchanged);
+        }
         // A member whose process restarted re-adopts its routes first: their
         // slots are already charged to it, so this needs no free capacity.
         let targets = candidates(
@@ -3091,6 +3149,7 @@ impl SupervisorPool {
             charges,
             Some(&record.payload.member_id),
             self.max_instances_per_member(),
+            pinned,
         );
         for target in targets {
             let intent = OwnerPayload {
@@ -3222,6 +3281,7 @@ impl SupervisorPool {
                     process_id: member.process_id.clone(),
                     runtime_address: member.runtime_address.clone(),
                     leaving: member.leaving,
+                    node: member.node.clone(),
                 })
                 .collect(),
             owners: BTreeMap::new(),
@@ -3261,6 +3321,9 @@ impl SupervisorPool {
                     auth_epoch: owner.auth_epoch,
                     supervisor_instance_id: owner.supervisor_instance_id.clone(),
                     takeover,
+                    pinned_node: desired
+                        .get(&owner.route)
+                        .and_then(|record| record.payload.member_id.clone()),
                 },
             );
         }
@@ -3587,10 +3650,21 @@ impl InstancePlacement for PoolPlacement {
         Box::pin(async move { pool.recorded().await })
     }
 
-    fn record_recovered(&self, assignment: SandboxInstanceAssignment) -> PlacementFuture {
+    fn record_recovered(
+        &self,
+        assignment: SandboxInstanceAssignment,
+        member: Option<String>,
+    ) -> PlacementFuture {
         let pool = self.0.clone();
         Box::pin(detached(async move {
-            pool.record_assignment(&assignment).await.map(drop)
+            pool.record_assignment_scoped(
+                &assignment,
+                RecordPhase::Published,
+                member.as_deref(),
+                None,
+            )
+            .await
+            .map(drop)
         }))
     }
 }
@@ -3792,6 +3866,7 @@ mod tests {
                 runtime_address: "10.0.0.1:5500".to_string(),
                 leaving,
                 connected_at_ms: now_ms(),
+                node: Some(member_id.to_string()),
             })
             .await
             .unwrap();
@@ -3847,6 +3922,7 @@ mod tests {
                 claim_handle: Vec::new(),
                 pool_id: None,
                 claim_operation_id: None,
+                member_id: None,
             };
             self.store
                 .put_if(
@@ -3973,6 +4049,7 @@ mod tests {
         PlacementRequest {
             assignment: assignment(route, sandbox_id, generation),
             auth_epoch: 1,
+            member: None,
         }
     }
 
@@ -4032,6 +4109,98 @@ mod tests {
             refused.contains("no shared supervisor replica is attached"),
             "{refused}"
         );
+    }
+
+    #[tokio::test]
+    async fn pinned_instances_stay_on_their_member() {
+        let fixture = Fixture::new().await;
+        fixture.member("m1", "p1", false).await;
+        fixture.member("m2", "p2", false).await;
+        let pool = fixture.replica("gw-a");
+        let pinned = |route: &str, sandbox: &str, member: &str| PlacementRequest {
+            member: Some(member.to_string()),
+            ..launch(route, sandbox, "generation-1")
+        };
+        // Pinned to m2 even where the ring prefers m1.
+        let ring = GatewayRing::new(["m1", "m2"]);
+        let sandbox = (0..64)
+            .map(|index| format!("sandbox-{index}"))
+            .find(|sandbox| ring.owner_for(sandbox) == Some("m1"))
+            .unwrap();
+        fixture
+            .sandbox(&sandbox, "generation-1", SandboxPhase::Ready)
+            .await;
+        pool.place_launch(pinned("rt-route-p000", &sandbox, "m2"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.owner("rt-route-p000").await.unwrap().member_id,
+            "m2"
+        );
+        assert_eq!(
+            fixture
+                .instance("rt-route-p000")
+                .await
+                .unwrap()
+                .payload
+                .member_id
+                .as_deref(),
+            Some("m2")
+        );
+
+        // A member that is not attached refuses the launch instead of the
+        // ring choosing another.
+        fixture
+            .sandbox("sandbox-x", "generation-1", SandboxPhase::Ready)
+            .await;
+        let refused = pool
+            .place_launch(pinned("rt-route-x000", "sandbox-x", "node-gone"))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("\"node-gone\""), "{refused}");
+
+        // While m2 is gone the instance waits for it; its next process
+        // re-adopts it.
+        fixture.remove_member("m2").await;
+        pool.reconcile_once().await.unwrap();
+        pool.reconcile_once().await.unwrap();
+        assert_eq!(
+            fixture.owner("rt-route-p000").await.unwrap().process_id,
+            "p2"
+        );
+        fixture.member("m2", "p2b", false).await;
+        pool.reconcile_once().await.unwrap();
+        pool.reconcile_once().await.unwrap();
+        let owner = fixture.owner("rt-route-p000").await.unwrap();
+        assert_eq!(
+            (owner.member_id.as_str(), owner.process_id.as_str()),
+            ("m2", "p2b")
+        );
+    }
+
+    #[tokio::test]
+    async fn node_bound_members_never_take_an_unpinned_instance() {
+        let fixture = Fixture::new().await;
+        fixture.member("m1", "p1", false).await;
+        fixture
+            .sandbox("sandbox-a", "generation-1", SandboxPhase::Ready)
+            .await;
+        fixture
+            .replica("gw-a")
+            .place_launch(launch("rt-route-a000", "sandbox-a", "generation-1"))
+            .await
+            .unwrap();
+
+        // After a switch to the node topology, the gateway-topology owner is
+        // gone and a node supervisor is live: the instance is not moved to it.
+        let pool = fixture.replica("gw-b");
+        pool.controller.bind_members_to_nodes();
+        fixture.member("node-a", "p2", false).await;
+        fixture.remove_member("m1").await;
+        pool.reconcile_once().await.unwrap();
+        pool.reconcile_once().await.unwrap();
+        let owner = fixture.owner("rt-route-a000").await.unwrap();
+        assert_eq!((owner.member_id.as_str(), owner.auth_epoch), ("m1", 1));
     }
 
     #[tokio::test]
@@ -5233,7 +5402,7 @@ mod tests {
         taking.pause_next_transition(barrier.clone());
         launching.pause_next_transition(barrier);
         let (taken, launched) = tokio::join!(
-            taking.take_over(&record, "expired", &ring, &members, &charges),
+            taking.take_over(&record, "expired", &ring, &members, &charges, None),
             launching.place_launch(launch("rt-route-new0", "sandbox-new", "generation-1")),
         );
         taken.unwrap();
@@ -5647,6 +5816,7 @@ mod tests {
             runtime_address: "10.0.0.1:5500".to_string(),
             leaving: false,
             connected_at_ms,
+            node: Some(member_id.to_string()),
         }
     }
 
@@ -6275,6 +6445,7 @@ mod tests {
             runtime_address: "10.0.0.1:5500".to_string(),
             leaving,
             gateway_replica: String::new(),
+            node: None,
         };
         assert_eq!(takeover_cause(&owner, None), Some("expired"));
         assert_eq!(
@@ -6299,6 +6470,7 @@ mod tests {
             runtime_address: "10.0.0.1:5500".to_string(),
             leaving,
             gateway_replica: String::new(),
+            node: Some(id.to_string()),
         }
     }
 
@@ -6320,10 +6492,12 @@ mod tests {
             )
         };
         let order = |charges: BTreeMap<String, BTreeSet<String>>, route: &str, same| {
-            candidates(&ring, &members, &sandbox, route, &charges, same, MEMBER_CAP)
-                .into_iter()
-                .map(|member| member.member_id.clone())
-                .collect::<Vec<_>>()
+            candidates(
+                &ring, &members, &sandbox, route, &charges, same, MEMBER_CAP, None,
+            )
+            .into_iter()
+            .map(|member| member.member_id.clone())
+            .collect::<Vec<_>>()
         };
         let charges = |m1, m2| BTreeMap::from([routes_for("m1", m1), routes_for("m2", m2)]);
         // The least charged member comes first, even against the ring.
@@ -6344,6 +6518,47 @@ mod tests {
             order(charges(MEMBER_CAP, MEMBER_CAP), "rt-m2-0", Some("m2")),
             ["m2"]
         );
+        // A pinned instance lists only its member, never the ring's choice,
+        // and nothing when that member is full, leaving, or gone.
+        let pinned = |charges: BTreeMap<String, BTreeSet<String>>, member: &str| {
+            candidates(
+                &ring,
+                &members,
+                &sandbox,
+                "rt-new",
+                &charges,
+                None,
+                MEMBER_CAP,
+                Some(member),
+            )
+            .into_iter()
+            .map(|member| member.member_id.clone())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(pinned(charges(0, 0), "m2"), ["m2"]);
+        assert!(pinned(charges(0, MEMBER_CAP), "m2").is_empty());
+        assert!(pinned(charges(0, 0), "m3").is_empty());
+        assert!(pinned(charges(0, 0), "m4").is_empty());
+        // A member that proved no node, or another one, never receives the
+        // node's instances.
+        for node in [None, Some("m1".to_string())] {
+            let members = [LiveMember {
+                node,
+                ..live_member("m2", false)
+            }];
+            let empty = BTreeMap::new();
+            let listed = candidates(
+                &ring,
+                &members,
+                &sandbox,
+                "rt-new",
+                &empty,
+                None,
+                MEMBER_CAP,
+                Some("m2"),
+            );
+            assert!(listed.is_empty());
+        }
     }
 
     #[test]
@@ -6363,6 +6578,7 @@ mod tests {
                 charges,
                 None,
                 CAP,
+                None,
             )
             .first()
             .map(|member| member.member_id.clone())

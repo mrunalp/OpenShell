@@ -121,6 +121,7 @@ mod tests {
             runtime_address: String::new(),
             leaving: false,
             gateway_replica: gateway_replica.to_string(),
+            node: None,
         }
     }
 

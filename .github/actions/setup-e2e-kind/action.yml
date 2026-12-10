@@ -30,6 +30,10 @@ inputs:
     description: Replace kindnet with pinned Calico for NetworkPolicy assertions
     required: false
     default: "false"
+  worker-nodes:
+    description: Worker nodes beside the control plane, which kind then taints NoSchedule
+    required: false
+    default: "0"
 
 runs:
   using: composite
@@ -46,20 +50,32 @@ runs:
         REGISTRY_PASSWORD: ${{ inputs.registry-password }}
       run: echo "$REGISTRY_PASSWORD" | docker login "${REGISTRY%%/*}" -u "$REGISTRY_USERNAME" --password-stdin
 
-    - name: Configure policy-enforcing kind network
+    - name: Configure kind cluster
       id: kind-config
-      if: inputs.enforce-network-policy == 'true'
+      if: inputs.enforce-network-policy == 'true' || inputs.worker-nodes != '0'
       shell: bash
+      env:
+        ENFORCE_NETWORK_POLICY: ${{ inputs.enforce-network-policy }}
+        WORKER_NODES: ${{ inputs.worker-nodes }}
       run: |
         set -euo pipefail
-        config="$RUNNER_TEMP/kind-network-policy.yaml"
+        config="$RUNNER_TEMP/kind-config.yaml"
         cat > "$config" <<'YAML'
         kind: Cluster
         apiVersion: kind.x-k8s.io/v1alpha4
+        nodes:
+          - role: control-plane
+        YAML
+        for ((worker = 0; worker < WORKER_NODES; worker++)); do
+          echo "  - role: worker" >> "$config"
+        done
+        if [ "$ENFORCE_NETWORK_POLICY" = true ]; then
+          cat >> "$config" <<'YAML'
         networking:
           disableDefaultCNI: true
           podSubnet: 10.244.0.0/16
         YAML
+        fi
         echo "path=$config" >> "$GITHUB_OUTPUT"
 
     # kind comes from mise (pinned in mise.lock) rather than a fresh download.

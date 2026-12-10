@@ -1001,6 +1001,7 @@ impl SupervisorPool {
                 .record_assignment_scoped(
                     &assignment,
                     RecordPhase::Published,
+                    None,
                     Some((
                         &request.workspace,
                         request.auth_epoch.get(),
@@ -1014,6 +1015,7 @@ impl SupervisorPool {
             PlacementRequest {
                 assignment,
                 auth_epoch: request.auth_epoch.get(),
+                member: request.member,
             },
             Some((&request.workspace, &request.pool_id)),
         )
@@ -1078,6 +1080,7 @@ impl SupervisorPool {
                     claim_handle: Vec::new(),
                     pool_id: Some(retirement.pool_id.clone()),
                     claim_operation_id: None,
+                    member_id: None,
                 };
                 match self
                     .store
@@ -1433,6 +1436,7 @@ impl SupervisorPool {
                         .as_ref()
                         .map_or(0, |written| written.resource_version),
                 },
+                record.payload.member_id.as_deref(),
             );
         }
         self.reconcile_requested.notify_one();

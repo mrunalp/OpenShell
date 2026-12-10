@@ -313,6 +313,14 @@ description = "Run node-local SPIFFE Broker coverage with gateway relocation acr
 env = { HELM_K3S_AGENT_COUNT = "2", OPENSHELL_E2E_SPIRE_MIN_AGENTS = "3", OPENSHELL_E2E_KUBE_SPIRE_NODE_LOCAL = "1", OPENSHELL_E2E_KUBE_EXTERNAL_POSTGRES_SECRET = "e2e-spiffe-postgres", OPENSHELL_E2E_KUBE_SPIRE_BROKER = "1", OPENSHELL_E2E_KUBE_TLS = "1", OPENSHELL_E2E_KUBE_TEST = "kubernetes_shared_supervisor_spiffe", OPENSHELL_E2E_KUBERNETES_FEATURES = "e2e,e2e-host-gateway,e2e-kubernetes,e2e-kubernetes-shared-supervisor-spiffe" }
 run = 'OPENSHELL_E2E_KUBE_EXTRA_VALUES="deploy/helm/openshell/ci/values-supervisor-spiffe-node-local.yaml:deploy/helm/openshell/ci/values-tls-port-forward.yaml${OPENSHELL_E2E_KUBE_EXTRA_VALUES:+:$OPENSHELL_E2E_KUBE_EXTRA_VALUES}" e2e/rust/e2e-kubernetes.sh'
 
+["e2e:kubernetes:shared-supervisor-node"]
+description = "Run Kubernetes e2e for one shared supervisor per node on a two-node cluster"
+env = { HELM_K3S_AGENT_COUNT = "1", OPENSHELL_E2E_KUBE_TEST = "kubernetes_shared_supervisor_node", OPENSHELL_E2E_KUBE_TLS = "1", OPENSHELL_E2E_KUBERNETES_FEATURES = "e2e,e2e-host-gateway,e2e-kubernetes,e2e-kubernetes-shared-supervisor-node" }
+# The ephemeral k3d cluster gets one agent beside its server node; an existing
+# context must already have two schedulable nodes. The shared supervisor
+# requires gateway TLS, which the Skaffold values turn off.
+run = 'OPENSHELL_E2E_KUBE_EXTRA_VALUES="deploy/helm/openshell/ci/values-supervisor-node.yaml:deploy/helm/openshell/ci/values-tls-port-forward.yaml${OPENSHELL_E2E_KUBE_EXTRA_VALUES:+:$OPENSHELL_E2E_KUBE_EXTRA_VALUES}" e2e/rust/e2e-kubernetes.sh'
+
 ["e2e:kubernetes:tracing"]
 description = "Run Kubernetes e2e with a Jaeger collector and verify it receives gateway and Kubernetes compute-driver spans"
 env = { OPENSHELL_E2E_KUBE_CONFORMANCE = "0", OPENSHELL_E2E_KUBE_JAEGER = "1", OPENSHELL_E2E_KUBE_TEST = "kubernetes_tracing", OPENSHELL_E2E_KUBERNETES_FEATURES = "e2e,e2e-kubernetes,e2e-kubernetes-tracing" }
