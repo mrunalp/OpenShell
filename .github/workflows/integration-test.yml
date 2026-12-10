@@ -27,7 +27,7 @@ on:
         type: string
         default: >-
           [
-            {"environment":"fedora-podman-rootless","installer":"rpm","testsuite":"e2e-podman"}
+            {"environment":"fedora-podman-rootless","installer":"binaries","testsuite":"e2e-podman"}
           ]
 
 permissions:
@@ -41,8 +41,6 @@ jobs:
     with:
       artifact-run-id: ${{ inputs['artifact-run-id'] }}
       source-sha: ${{ inputs['source-sha'] }}
-      deb-artifact-name: ${{ contains(inputs.test-matrix, '"deb"') && 'deb-linux-amd64' || '' }}
-      rpm-artifact-name: ${{ contains(inputs.test-matrix, '"rpm"') && 'rpm-linux-x86_64' || '' }}
 
   integration:
     needs: prepare

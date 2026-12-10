@@ -11,7 +11,7 @@
 #     issue: https://github.com/ai-openshell/openshell/issues/<n>
 #     environments:
 #       - ubuntu-k3s/k3s-ha   # a tmachine row: <environment>/<installer>
-#       - vm                  # a host lane: docker, podman, kubernetes or vm
+#       - kubernetes          # a host lane: kubernetes
 #
 # Add an entry when a migration finds a bug, and delete it in the PR that fixes
 # the bug. A test can appear more than once with different issues, but not twice
@@ -34,28 +34,3 @@
   environments:
     - ubuntu-k3s/k3s-ha
     - ubuntu-k3s-ipv6/k3s-ha
-
-# The VM driver can't recover the preserved overlay disk on restart.
-- test: conformance::lifecycle::on_failure_policy_restarts_main_and_keeps_workspace
-  issue: https://github.com/ai-openshell/openshell/issues/5507
-  environments:
-    - vm
-
-# Cleanup deletes the stopped sandbox while the restarted gateway is still in
-# its startup sweep, before it watches driver events, so the delete never
-# completes (#6242).
-- test: continuity::sandbox_intent::verify
-  issue: https://github.com/ai-openshell/openshell/issues/6242
-  environments:
-    - fedora-podman-rootless/rpm-upgrade-source
-
-# Rootless Podman can't relabel the root-owned proxy CA that the driver
-# bind-mounts, so sandbox creation fails (#5795).
-- test: corporate_proxy::approved_egress_uses_authenticated_proxy
-  issue: https://github.com/ai-openshell/openshell/issues/5795
-  environments:
-    - fedora-podman-rootless-corporate-proxy/rpm
-- test: corporate_proxy::intercepting_proxy_ca_is_trusted_by_supervisor_and_workload
-  issue: https://github.com/ai-openshell/openshell/issues/5795
-  environments:
-    - fedora-podman-rootless-corporate-proxy/rpm

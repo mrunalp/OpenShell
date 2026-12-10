@@ -15,7 +15,6 @@ defaults:
     shell: bash
 
 env:
-  OPENSHELL_VERSION: dev
   OPENSHELL_TELEMETRY_ENABLED: "false"
   INSTALL_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
@@ -100,7 +99,7 @@ jobs:
             echo "install.sh unexpectedly installed the Docker snap" >&2
             exit 1
           fi
-          snap info openshell | grep -E '^tracking: +latest/edge$'
+          snap info openshell | grep -E '^tracking: +latest/stable$'
           docker info
           sudo snap connections openshell | grep -E '^docker +openshell:docker +:docker +'
           openshell --version
@@ -207,7 +206,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/${INSTALL_SHA}/install.sh -o install.sh
-          if OPENSHELL_VERSION=dev sh install.sh >install.log 2>&1; then
+          if sh install.sh >install.log 2>&1; then
             echo "install.sh unexpectedly succeeded without Docker" >&2
             cat install.log >&2
             exit 1
@@ -221,7 +220,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo snap install docker
-          if OPENSHELL_VERSION=dev sh install.sh >docker-snap.log 2>&1; then
+          if sh install.sh >docker-snap.log 2>&1; then
             echo "install.sh unexpectedly succeeded with the Docker snap" >&2
             cat docker-snap.log >&2
             exit 1

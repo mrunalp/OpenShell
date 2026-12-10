@@ -31,7 +31,7 @@ The upstream runner reports its test server URL as `localhost`. The runner
 container has an ordinary, externally-routable address on the e2e network, so
 `runner-shim.mjs` rewrites `localhost` to that container's IP — which the client
 sandbox can reach through its egress proxy. The runner container reaches the host
-bridge at `host.openshell.internal` (the alias `e2e/with-docker-gateway.sh`
+bridge at `host.openshell.internal` (the alias an e2e gateway wrapper
 attaches to the CI job container on the e2e network), at `host.docker.internal`
 on local Docker Desktop, or via `--add-host ...:host-gateway` on local Linux.
 

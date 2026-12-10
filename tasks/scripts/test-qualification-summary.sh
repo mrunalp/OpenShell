@@ -21,8 +21,6 @@ export SECURITY_RESULT=failure
 export CONFORMANCE_RESULT=success
 export CONTINUITY_RESULT=success
 export FEATURE_INTEGRATION_RESULT=success
-export DOCKER_E2E_RESULT=success
-export VM_E2E_RESULT=success
 export PROTO_COMPATIBILITY_RESULT=success
 
 current_profile_passed=$("${GENERATOR}" "${TEST_DIR}/qualification-summary.json")

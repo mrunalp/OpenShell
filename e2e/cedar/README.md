@@ -29,7 +29,7 @@ unreachable and that the host glob check can reach `api.github.com`.
 
 The sandbox only trusts `host.openshell.internal` when it maps to the host
 gateway address the gateway configured. Where it does not (for
-example a gateway started with `mise run gateway:docker` on macOS), the suite
+example a gateway running in a container on macOS), the suite
 needs an echo service that reflects request bodies. On macOS it defaults to
 `https://httpbin.org/anything`, so it needs internet access there. On other
 platforms, select one yourself:

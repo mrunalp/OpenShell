@@ -29,7 +29,6 @@ Telemetry support is a default-on `telemetry` Cargo feature. Each crate that car
 ```shell
 cargo build --release -p openshell-gateway --no-default-features --features defaults-without-telemetry
 cargo build --release -p openshell-sandbox --no-default-features --features defaults-without-telemetry
-cargo build --release -p openshell-driver-vm --no-default-features --features defaults-without-telemetry
 ```
 
 The resulting binaries contain no telemetry endpoint, no telemetry HTTP client, and no emission code. With telemetry compiled out, the gateway emits nothing and reports telemetry disabled to the sandboxes it launches.

@@ -18,22 +18,8 @@ runs the same loop with Codex driving from inside the sandbox.
 
 ## Run it
 
-Run against an ephemeral Docker gateway:
-
-```bash
-DEMO_GITHUB_OWNER=<your-handle> \
-DEMO_GITHUB_REPO=openshell-policy-demo \
-e2e/with-docker-gateway.sh bash -lc '
-  target/debug/openshell settings set --global \
-    --key agent_policy_proposals_enabled \
-    --value true \
-    --yes
-  OPENSHELL_BIN="$PWD/target/debug/openshell" bash e2e/policy-advisor/test.sh
-'
-```
-
-To keep the sandbox for debugging, start a local gateway first with
-`mise run gateway:docker`, then run:
+Start a gateway, select it with `OPENSHELL_GATEWAY`, enable
+`agent_policy_proposals_enabled`, then run the test:
 
 ```bash
 target/debug/openshell settings set --global \
@@ -41,7 +27,6 @@ target/debug/openshell settings set --global \
   --value true \
   --yes
 
-OPENSHELL_GATEWAY=docker-dev \
 OPENSHELL_BIN="$PWD/target/debug/openshell" \
 DEMO_KEEP_SANDBOX=1 \
 DEMO_GITHUB_OWNER=<your-handle> \
@@ -49,7 +34,7 @@ DEMO_GITHUB_REPO=openshell-policy-demo \
 bash e2e/policy-advisor/test.sh
 ```
 
-Requires Docker, `agent_policy_proposals_enabled=true`, and a GitHub token with
+Requires `agent_policy_proposals_enabled=true` and a GitHub token with
 contents write on the repository. The test auto-resolves the token from
 `DEMO_GITHUB_TOKEN`, `GITHUB_TOKEN`, `GH_TOKEN`, or `gh auth token`.
 
@@ -67,18 +52,10 @@ test runner:
 
 ```bash
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer deb \
+  --environment ubuntu-k3s --installer k3s \
   --family conformance --package conformance \
   --filter 'test(/^policy_advisor::/)'
 ```
 
-The GitHub write test above and the regressions below still exercise distinct
-proposal review, approval, and hot-reload behavior.
-
-The #2821 regression additionally verifies that a denial on an existing
-inspected endpoint becomes a binary expansion, auto-approves, hot-reloads, and
-does not downgrade the endpoint to L4:
-
-```bash
-mise run e2e:mechanistic-existing-endpoint
-```
+The GitHub write test above still exercises distinct proposal review, approval,
+and hot-reload behavior.

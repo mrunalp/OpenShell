@@ -124,17 +124,9 @@ issues before OpenShell sandbox behavior is involved.
 
 ## Manifest-Driven Validation
 
-Run manifest-driven GPU validation through the e2e tasks so the workload
-images, manifest, gateway, and container-engine environment match CI:
-
-```shell
-mise run e2e:workloads:build
-mise run e2e:docker:gpu
-```
-
-For Podman GPU validation, build the manifest with
-`CONTAINER_ENGINE=podman mise run e2e:workloads:build`, then run
-`mise run e2e:podman:gpu`.
+Build the workload images and manifest with `mise run e2e:workloads:build`
+(`CONTAINER_ENGINE=podman` selects Podman). The Docker and Podman GPU e2e
+lanes live in `ai-openshell/desktop`.
 
 The workload validation path reads:
 

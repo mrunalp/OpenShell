@@ -48,7 +48,7 @@ enum Command {
 #[derive(Args)]
 struct Selection {
     /// The test family: the path of a workspace under `tests/suites/`, e.g.
-    /// `conformance` or `drivers/podman`.
+    /// `conformance` or `drivers/kubernetes`.
     #[arg(long)]
     family: String,
     /// Only these packages of the family [default: every package].
@@ -82,7 +82,7 @@ struct RunArgs {
     #[arg(long, requires = "matrix")]
     suite: Option<String>,
     /// The test family: the path of a workspace under `tests/suites/`, e.g.
-    /// `conformance` or `drivers/podman`.
+    /// `conformance` or `drivers/kubernetes`.
     #[arg(long, required_unless_present = "matrix", conflicts_with = "matrix")]
     family: Option<String>,
     /// Only these packages of the family [default: every package].
@@ -150,7 +150,7 @@ struct MatrixArgs {
     #[arg(long, value_name = "FILE")]
     file: PathBuf,
     /// Only the suites whose path is this workspace or under it, e.g.
-    /// `drivers` for `drivers/docker` and `drivers/podman`.
+    /// `drivers` for `drivers/kubernetes`.
     #[arg(long)]
     family: Option<String>,
     /// Include the rows whose installer runs an external compute driver.
@@ -325,7 +325,7 @@ async fn run(args: RunArgs) -> Result<ExitCode> {
 }
 
 /// The workspace directory of `family`, a relative path under
-/// `tests/suites/` such as `drivers/podman`. Each part of the path must be a
+/// `tests/suites/` such as `drivers/kubernetes`. Each part of the path must be a
 /// plain name, so it can't be absolute or leave `tests/suites/`.
 fn family_workspace(root: &Path, family: &str) -> Result<PathBuf> {
     let plain = |part: &str| {
@@ -336,7 +336,7 @@ fn family_workspace(root: &Path, family: &str) -> Result<PathBuf> {
     };
     ensure!(
         family.split('/').all(plain),
-        "--family must be the path of a workspace under tests/suites/, such as conformance or drivers/podman, got {family:?}"
+        "--family must be the path of a workspace under tests/suites/, such as conformance or drivers/kubernetes, got {family:?}"
     );
     Ok(root.join("tests/suites").join(family))
 }

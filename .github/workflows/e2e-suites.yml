@@ -9,8 +9,8 @@
 # the rows run what the caller built once for the run instead: conformance
 # rows the static `openshell-conformance`, the other rows their family's test
 # bundle. The `family` input selects the rows of one family, including the
-# workspaces under it (drivers selects drivers/docker, drivers/kubernetes and
-# drivers/podman); leave it empty to run every row.
+# workspaces under it (drivers selects drivers/kubernetes); leave it empty to run
+# every row.
 
 name: E2E Suites
 
@@ -23,7 +23,7 @@ on:
         type: boolean
         default: true
       family:
-        description: Run only the rows of this family and the workspaces under it (for example conformance or drivers); empty runs every row
+        description: Run only the rows of this family and the workspaces under it (for example conformance or features); empty runs every row
         required: false
         type: string
         default: ""

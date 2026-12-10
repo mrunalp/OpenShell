@@ -279,9 +279,7 @@ jobs:
           cargo fmt --manifest-path tests/runner/Cargo.toml --all -- --check
           cargo fmt --manifest-path tests/suites/conformance/Cargo.toml --all -- --check
           cargo fmt --manifest-path tests/suites/continuity/Cargo.toml --all -- --check
-          cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all -- --check
           cargo fmt --manifest-path tests/suites/drivers/kubernetes/Cargo.toml --all -- --check
-          cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all -- --check
           cargo fmt --manifest-path tests/suites/features/Cargo.toml --all -- --check
           cargo fmt --manifest-path tests/support/Cargo.toml --all -- --check
 
@@ -396,9 +394,7 @@ jobs:
           cargo clippy --locked --manifest-path tests/runner/Cargo.toml --all-targets -- -D warnings
           cargo clippy --locked --manifest-path tests/suites/conformance/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path tests/suites/continuity/Cargo.toml --workspace --all-targets -- -D warnings
-          cargo clippy --locked --manifest-path tests/suites/drivers/docker/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path tests/suites/drivers/kubernetes/Cargo.toml --workspace --all-targets -- -D warnings
-          cargo clippy --locked --manifest-path tests/suites/drivers/podman/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path tests/suites/features/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path tests/support/Cargo.toml --all-targets -- -D warnings
 
@@ -595,11 +591,6 @@ jobs:
 
       - name: Test Python scripts
         run: mise run test:python-scripts
-
-      - name: Test local gateway configuration helpers
-        run: |
-          bash tasks/scripts/test-gateway-pull-policy.sh
-          bash tasks/scripts/test-gateway-config.sh
 
       - name: Test release qualification summary
         run: mise run test:qualification-summary

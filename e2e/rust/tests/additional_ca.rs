@@ -3,7 +3,8 @@
 
 //! Kubernetes and VM e2e coverage for the global network-supervisor
 //! additional CA. The trust checks and the Docker and Podman delivery checks
-//! moved to `tests/suites/features/additional-ca` and `tests/suites/drivers`.
+//! moved to `tests/suites/features/additional-ca` and the driver suites in
+//! `ai-openshell/desktop`.
 
 use std::io::Write;
 use std::net::TcpListener;

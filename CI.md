@@ -14,8 +14,8 @@ workflow families:
 | Testing responsibility | Current CI implementation |
 |---|---|
 | Static, build, unit, component, and SDK checks | `Branch Checks` across Linux x86_64 and Linux ARM64, with macOS ARM64 Rust checks in the merge queue and on manual runs |
-| Runtime and cross-component validation | Label-selected `Branch E2E Checks` for Docker, Podman, Kubernetes, VM, GPU, MCP, Python, and managed or standalone drivers |
-| Nix and `tmachine` validation | Release Dev builds exact-revision artifacts and test archives, then runs CLI conformance in disposable Ubuntu/Docker and Fedora/Podman guests |
+| Runtime and cross-component validation | Label-selected `Branch E2E Checks` for Kubernetes and the tmachine suites. The Docker, Podman and VM lanes live in `ai-openshell/desktop` |
+| Nix and `tmachine` validation | Release Dev builds exact-revision artifacts and test archives, then runs the suites in disposable guests |
 | Windows compatibility | Opt-in Windows MSVC x64 and ARM64 jobs; main and manual runs also build release binaries |
 | Integrated revision validation | Required statuses on merge-group SHAs before `main` advances |
 | Published artifact validation | Release workflows and post-publish release canaries |
@@ -36,16 +36,11 @@ It downloads exact-revision binaries and OCI image artifacts, uses
 `nix run .#build-artifacts-test-archives` to package the test suite, and fans out
 `nix run .#tmachine -- test <scenario> <testsuite>` on KVM-enabled runners. The
 workflow caches prepared disks, while `tmachine` gives each test a fresh writable
-overlay. Release Dev currently calls the reusable workflow for these pairs:
+overlay. The Docker and Podman scenarios no longer run here: they live in
+`ai-openshell/desktop`.
 
-| Scenario | Testsuite |
-|---|---|
-| `ubuntu-docker-rootful` | `conformance` |
-| `fedora-podman-rootful` | `conformance` |
-| `fedora-podman-rootless` | `conformance` |
-
-This workflow currently runs from Release Dev. It is not a required pull-request
-or merge-queue gate. Branch E2E, GPU, Kubernetes, VM, Windows, and release-canary
+This workflow is not a required pull-request
+or merge-queue gate. Branch E2E, Kubernetes, Windows, and release-canary
 workflows continue to provide the coverage that has not migrated to tmachine.
 
 The desired merge matrix, release-validation model, and migration sequence are
@@ -217,45 +212,31 @@ minor-release break, or investigate an uncertain result. Enabling a blocking
 agent gate is separate work after calibration.
 
 `Branch E2E Checks` builds binaries and images only when an E2E suite is
-selected. DEB and RPM packages build only when integration qualification is selected. Core integration qualification builds and installs
-the DEB on Ubuntu with Docker and installs the CLI and gateway RPMs on Fedora with
-rootful and rootless Podman. These lanes run conformance using the matching runtime
-images. Release Dev, Release, and Pre-release use the same package installers.
-The feature suites (`tests/suites/features`) and the Docker and Podman driver
-suites (`tests/suites/drivers/{docker,podman}`) run the same way, on the package
-installers; the Podman driver suite's environments merge their Podman settings
-into the packaged gateway's configuration (see `TESTING.md`). The Kubernetes
-driver suite (`tests/suites/drivers/kubernetes`) runs each package on the k3s
-installers that configure the chart the way it needs, such as
-`k3s-workspace-managed` or `k3s-credentials-vault` (see `TESTING.md`). The `e2e-podman` lane runs on the RPM installer as well. The driver suites and `e2e-podman` run
-only in `Branch E2E Checks`. The manual Integration Tests workflow runs the
-remaining tmachine testsuites, such as `e2e-podman`, and downloads the packages
-selected by its matrix.
+selected. CI builds no deb, rpm, or snap packages, and no Docker, Podman or VM
+drivers or lanes: those live in `ai-openshell/desktop` (`tests/suites/drivers`).
+Conformance and the feature suites (`tests/suites/features`) run on the k3s
+installers. The Kubernetes driver suite (`tests/suites/drivers/kubernetes`) runs
+each package on the k3s installers that configure the chart the way it needs,
+such as `k3s-workspace-managed` or `k3s-credentials-vault` (see `TESTING.md`).
+The Kubernetes driver suite runs only in `Branch E2E Checks`.
 
 Three opt-in labels enable the long-running E2E suites:
 
-- `test:e2e` runs the Docker, rootless Podman, Kubernetes, and VM E2E suites
-  with both managed and standalone compute drivers, plus the Kubernetes
-  credential-driver suites (Kubernetes Secrets and Vault), in
-  `Branch E2E Checks`
+- `test:e2e` runs the Kubernetes E2E suites with both managed and standalone
+  compute drivers, plus the Kubernetes credential-driver suites (Kubernetes
+  Secrets and Vault), in `Branch E2E Checks`
 - `test:e2e-kubernetes` runs Kubernetes E2E with the HA Helm overlay
   (`replicaCount: 2` and bundled PostgreSQL) in `Branch E2E Checks`
 - `test:e2e:continuity` runs the continuity suites in `Branch E2E Checks`. Apply it
   with `test:e2e`, whose builds it reuses.
 
-GPU E2E is disabled because GitHub-hosted runners have no GPUs. `e2e-gpu-test.yaml` stays in the tree, but no workflow calls it.
-
-When multiple labels are present, `Branch E2E Checks` builds each generic multi-architecture artifact set once and fans out enabled suites in parallel. Runtime-specific reusable workflows define the Docker, Podman, VM, and Kubernetes lanes. Composite actions own the replaceable Podman, KVM, kind, and mise setup. Each lane depends only on the artifact categories it consumes: VM does not wait for container-driver artifacts or supervisor images. Docker, Podman, Rust, Python, MCP, and VM E2E reuse matching prebuilt gateway and CLI binaries instead of compiling debug binaries in test jobs. Standalone-driver lanes additionally reuse driver-free gateway and compute-driver artifacts. Kubernetes managed-driver lanes consume published gateway and supervisor images, while the standalone-driver lane composes its gateway image from prebuilt binaries.
+When multiple labels are present, `Branch E2E Checks` builds each generic multi-architecture artifact set once and fans out enabled suites in parallel. The Kubernetes reusable workflow defines the Kubernetes lanes. Composite actions own the replaceable kind and mise setup. Each lane depends only on the artifact categories it consumes. Kubernetes E2E reuses matching prebuilt gateway and CLI binaries instead of compiling debug binaries in test jobs. Standalone-driver lanes additionally reuse driver-free gateway and compute-driver artifacts. Kubernetes managed-driver lanes consume published gateway and supervisor images, while the standalone-driver lane composes its gateway image from prebuilt binaries.
 The `OpenShell / E2E` required status is evaluated from the `Core E2E result` job inside that workflow. `test:e2e-kubernetes` is optional while Kubernetes HA behavior is under active iteration: failures are visible in the workflow run but do not publish a required CI gate status. `test:e2e:continuity` is optional too.
 
 The continuity suites (`tests/suites/continuity`) check that state created before
 a disruption survives it. Each continuity suite in `tests/suites/ci-matrix.yaml`
-names one disruption: `gateway-restart` restarts the gateway, and `upgrade`
-installs the candidate package over the latest published release: the Debian package on Ubuntu and Docker, and the
-RPM packages on Fedora and Podman. Each upgrade row downloads that release's
-packages and runtime images itself, with the `prepare-upgrade-source` action and a tag
-that `select` resolves once, so a failed download affects only that row. Callers run
-the row with `upgrade-source`. Release Dev and Pre-release run them.
+names one disruption. CI runs `gateway-restart`, which restarts the gateway. The
+`upgrade` disruption has no CI rows while package builds are out of CI.
 
 The GitHub ruleset should require the `OpenShell / ...` statuses published by
 `Required CI Gates` plus the direct `OpenShell / Trivy Changes` result, not the
@@ -291,7 +272,7 @@ narrow the tests with a nextest filterset:
 
 ```shell
 nix run .#openshell-test-runner -- run \
-  --environment ubuntu-docker-rootful --installer deb \
+  --environment ubuntu-docker-rootful --installer binaries \
   --family conformance --package conformance \
   --filter 'test(/^policy_advisor::/)'
 ```
@@ -776,12 +757,12 @@ Maintainers should add ready PRs to the queue rather than pressing a direct merg
 |---|---|
 | `.github/workflows/branch-checks.yml` | Required non-E2E checks. Rust build modes, lint, and tests run in parallel on Linux and share one Apple silicon macOS job on `merge_group` and `workflow_dispatch`. Rust workspace lint and tests use `--features experimental`. |
 | `.github/workflows/branch-e2e.yml` | Standard, Kubernetes HA, Kubernetes credential-driver, and continuity E2E. PRs use the `test:e2e`, `test:e2e-kubernetes`, and `test:e2e:continuity` labels; merge groups do not run E2E. Jobs load the images this run builds from workflow artifacts, so fork PRs need no registry write access. |
-| `.github/workflows/build-binaries-{linux,macos}.yml`, `build-vm-driver-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. The VM driver remains separate because its build consumes the runtime binaries. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
+| `.github/workflows/build-binaries-{linux,macos}.yml` | Per-platform binary builds. Branch E2E uses the Linux workflows; release workflows use both platforms. Its build steps stay inline rather than in a local action because release builds check out the release tag, which may predate the action. `experimental: true` selects `--features experimental` for the gateway and supervisor; Release Dev and branch E2E enable it, while prerelease and stable builds use the default of `false`. |
 | `.github/workflows/build-images.yml` | Builds multi-platform images and uploads them as OCI archives plus per-platform Docker archives for E2E. Release callers also push them; Branch E2E Checks does not. |
 | `.github/actions/load-e2e-images` | Downloads the per-platform Docker archives and loads them into Docker, Podman, or kind, so E2E jobs never pull OpenShell images from a registry. |
 | `.github/workflows/package-release-binaries.yml` | Packages raw build artifacts into release tarballs without rebuilding them. |
-| `.github/workflows/e2e-docker-test.yml`, `e2e-podman-test.yml`, `e2e-vm-test.yml`, `e2e-kubernetes-test.yml` | Reusable runtime lanes called directly by branch and release workflows. Callers select suites and declare only the artifacts each runtime consumes. |
-| `.github/actions/setup-e2e-*` | Shared artifact, Podman, KVM, and kind setup used by the runtime lanes. |
+| `.github/workflows/e2e-kubernetes-test.yml` | Reusable Kubernetes lane called directly by the branch workflow. Callers select suites and declare only the artifacts each runtime consumes. |
+| `.github/actions/setup-e2e-*` | Shared artifact and kind setup used by the runtime lane. |
 | `.github/workflows/helm-lint.yml` | Helm chart validation. PRs skip lint jobs unless Helm inputs changed; merge groups always validate Helm because they represent the final integration state. |
 | `.github/actions/setup-nix/action.yml` | Installs Nix and configures the OpenShell Cachix cache, using read-only cache access when no authentication token is available. |
 | `.github/actions/setup-rust/action.yml` | Restores the Rust target and registry cache. Other branches can restore only their own caches and `main`'s, and every branch shares the repository's 10 GB cache quota, so it saves only when a caller sets `save-cache` and the job runs on `main`. `rust-cache.yml` is the only caller that sets it. Release binary builds are not cached: their per-binary caches exceeded the quota and were evicted before the next build. |
@@ -813,9 +794,7 @@ CI builds push SHA-tagged images to the private CI registry, `ghcr.io/<owner>/op
 | `.github/workflows/release-build.yml` | Shared version computation, binary and image builds, and package builds. Validates that the tag matches the caller's release kind. |
 | `.github/workflows/release-publish.yml` | Shared artifact assembly, OCI image tags and Helm chart publication, and package publication. Stable releases also publish release-labeled public schemas to Buf (`BUF_TOKEN` required) and GitHub Releases, and call the npm publisher. The Python SDK is released from [ai-openshell/sdk-python](https://github.com/ai-openshell/sdk-python), so no GitHub Release carries a wheel. |
 | `.github/workflows/release-notes.yml` | Shared prompt-driven release notes generation through Inference Hub, used by prerelease previews, notes-only previews, and stable releases. Stable releases reuse the promoted prerelease's preview when available. |
-| `.github/workflows/release-qualification.yml` | Reusable qualification suites and result aggregation. Runs security scans, conformance, continuity, and feature integration, Docker and VM E2E, and protobuf compatibility. Both Codex review jobs are temporarily skipped pending fixes. |
-| `.github/workflows/snap-package.yml` | Builds snap and component artifacts for Release Dev, Release, and Pre-release without Store credentials or publication. |
-| `.github/workflows/snap-publish.yml` | Uploads existing snap and component artifacts directly to a Store channel without rebuilding. Automatic publishing to `latest/edge`, `latest/beta`, and `latest/stable` is disabled pending migration to the upcoming packages repository under `ai-openshell`. Uploads queue per channel and architecture, so tagged beta and stable jobs recheck repository tags after earlier publication finishes and before updating their floating channels. Manual dispatch uploads the `snap-linux-*` artifacts from `artifact-run-id`. |
+| `.github/workflows/release-qualification.yml` | Reusable qualification suites and result aggregation. Runs security scans, conformance, continuity, feature integration, and protobuf compatibility. Both Codex review jobs are temporarily skipped pending fixes. |
 | `.github/workflows/release-canary.yml` | Smoke-tests published dev artifacts in the `macos`, `ubuntu-deb`, `ubuntu-snap-system-docker`, `fedora`, and `kubernetes` (kind + Helm) jobs. Each job reaches its gateway and creates, exercises, and deletes a sandbox. The `ubuntu-snap-system-docker` job verifies a compatible system Docker lifecycle, while `ubuntu-snap-docker-preflight` tests fail-fast behavior when Docker is absent or supplied by the Docker snap. The positive snap lane also runs a local policy containment check with the packaged prover. It runs automatically after `Release Dev` succeeds and supports manual dispatch (`gh workflow run release-canary.yml --ref <branch>`). See the `test-release-canary` skill for the playbook and local kind reproduction. |
 
 ## Required status contexts

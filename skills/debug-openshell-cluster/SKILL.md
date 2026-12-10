@@ -373,9 +373,7 @@ Common findings:
   explicitly to use the bridge network. Bridge mode uses `host.docker.internal`
   for the Desktop host and requires a bridge-reachable listener on native Linux. Explicit
   `grpc_endpoint` values must be reachable in the selected mode, including any
-  remapped published port, with matching TLS certificate names. The local
-  `gateway:docker` task discovers its endpoint unless `OPENSHELL_GRPC_ENDPOINT`
-  supplies an override. The OTLP collector endpoint must also be reachable
+  remapped published port, with matching TLS certificate names. The OTLP collector endpoint must also be reachable
   from the supervisor's selected network. Mode selection does not bypass
   Landlock/seccomp qualification. Bridge mode and `host.docker.internal`
   gateway endpoints discover Docker's host address once at driver startup.

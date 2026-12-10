@@ -1093,11 +1093,7 @@ The local `mise run helm:k3s:create` workflow installs a trace collector and UI,
 enables Agent Sandbox controller tracing on supported releases, and configures
 both the controller and the existing Skaffold deployment to export traces to it
 automatically.
-The local `gateway`, `gateway:docker`, `gateway:podman`, and `gateway:vm` tasks
-also set the gateway installation name in their generated configuration. Their
-defaults are driver-specific (`kubernetes-dev`, `docker-dev`, `podman-dev`, and
-`vm-dev`), and their documented `OPENSHELL_*_GATEWAY_NAME` overrides update both
-CLI registration and exported telemetry identity.
+
 Run `mise run helm:k3s:forward` to forward OTLP/gRPC to local port `4317` and
 the trace UI to local port `18888`. When Skaffold has deployed a Kubernetes
 gateway, the task also forwards it to local port `8090`; otherwise it continues
