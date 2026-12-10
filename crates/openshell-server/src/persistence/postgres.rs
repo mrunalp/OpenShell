@@ -514,7 +514,7 @@ impl PostgresStore {
 
         Ok(Self {
             pool,
-            lock_pool,
+            lock_pool: lock_pool.with_role("mutation_lock"),
             lock_usage: Arc::new(LockPoolUsage::new(lock_pool_size)),
             data_lock_slots: Arc::new(Semaphore::new(data_lock_slot_count(max_connections))),
         })
